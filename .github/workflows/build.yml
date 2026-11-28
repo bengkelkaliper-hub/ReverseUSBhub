@@ -1,26 +1,21 @@
-name: Build ReverseUSB 0.4 APK
-
+name: Build ReverseUSB 0.5 APK
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'ReverseUSB_0.4-alpha_source.zip'
+      - 'ReverseUSB_0.5-alpha_source.zip'
       - '.github/workflows/build.yml'
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-24.04
-
     steps:
       - uses: actions/checkout@v4
 
       - name: Extract source code
-        run: |
-          unzip -o ReverseUSB_0.4-alpha_source.zip -x '.github/*' -d "$RUNNER_TEMP/reverseusb-v04"
+        run: unzip -o ReverseUSB_0.5-alpha_source.zip -x '.github/*' -d "$RUNNER_TEMP/reverseusb-v05"
 
       - uses: actions/setup-java@v5
         with:
@@ -35,13 +30,38 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run tests and build APK
-        working-directory: ${{ runner.temp }}/reverseusb-v04
+        working-directory: ${{ runner.temp }}/reverseusb-v05
         run: |
           bash tests/test.sh
           gradle :app:assembleDebug --stacktrace
 
+      - name: Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.REVERSEUSB_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.REVERSEUSB_STORE_PASS }}
+          KEY_ALIAS: ${{ secrets.REVERSEUSB_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.REVERSEUSB_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/reverseusb-v05/app/build/outputs/apk/debug/app-debug.apk"
+          mkdir -p "$RUNNER_TEMP/reverseusb-artifacts"
+          dest="$RUNNER_TEMP/reverseusb-artifacts/ReverseUSB-v0.5-alpha.apk"
+
+          if [ -z "$KEYSTORE_B64$STORE_PASS$KEY_ALIAS$KEY_PASS" ]; then
+            cp "$src" "$dest"
+          else
+            test -n "$KEYSTORE_B64" && test -n "$STORE_PASS" && test -n "$KEY_ALIAS" && test -n "$KEY_PASS"
+            umask 077
+            ks=$(mktemp)
+            trap 'rm -f "$ks"' EXIT
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$dest" "$src"
+          fi
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$dest"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ReverseUSB-0.4-alpha-APK
-          path: ${{ runner.temp }}/reverseusb-v04/app/build/outputs/apk/debug/app-debug.apk
+          name: ReverseUSB-0.5-alpha-APK
+          path: ${{ runner.temp }}/reverseusb-artifacts/*.apk
           if-no-files-found: error
