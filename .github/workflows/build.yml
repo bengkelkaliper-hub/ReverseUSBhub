@@ -1,4 +1,4 @@
-name: Build ReverseUSB APK
+name: Build ReverseUSB 0.2 APK
 
 on:
   workflow_dispatch:
@@ -11,16 +11,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-
     steps:
       - uses: actions/checkout@v4
 
       - name: Extract source code
-        run: unzip -o ReverseUSB_0.1-alpha_source.zip
-
-      - name: Fix Java variable conflict
-        run: |
-          sed -i 's/onCreate(Bundle b){super.onCreate(b);/onCreate(Bundle savedState){super.onCreate(savedState);/' app/src/main/java/id/reverseusb/MainActivity.java
+        run: unzip -o ReverseUSB_0.2-alpha_source.zip
 
       - uses: actions/setup-java@v5
         with:
@@ -28,17 +23,13 @@ jobs:
           java-version: '17'
 
       - name: Verify Android SDK
-        run: |
-          echo "$ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
-          ls "$ANDROID_HOME/build-tools"
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+        run: test -f "$ANDROID_HOME/platforms/android-35/android.jar"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Test wire format
+      - name: Run tests
         run: bash tests/test.sh
 
       - name: Build APK
@@ -46,6 +37,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ReverseUSB-alpha-APK
+          name: ReverseUSB-0.2-alpha-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
