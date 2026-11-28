@@ -1,10 +1,10 @@
-name: Build ReverseUSB 0.7 APK
+name: Build ReverseUSB 0.7.1 APK
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'ReverseUSB_0.7-alpha_source.zip'
+      - 'ReverseUSB_0.7.1-alpha_source.zip'
       - '.github/workflows/build.yml'
 permissions:
   contents: read
@@ -13,29 +13,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
       - name: Extract source code
-        run: unzip -o ReverseUSB_0.7-alpha_source.zip -x '.github/*' -d "$RUNNER_TEMP/reverseusb-v07"
-
+        run: unzip -o ReverseUSB_0.7.1-alpha_source.zip -x '.github/*' -d "$RUNNER_TEMP/reverseusb-v071"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Verify Android SDK
         run: test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
       - name: Run tests and build APK
-        working-directory: ${{ runner.temp }}/reverseusb-v07
+        working-directory: ${{ runner.temp }}/reverseusb-v071
         run: |
           bash tests/test.sh
           gradle :app:assembleDebug --stacktrace
-
-      - name: Sign APK
+      - name: Sign APK (persistent when secrets configured)
         env:
           KEYSTORE_B64: ${{ secrets.REVERSEUSB_KEYSTORE_B64 }}
           STORE_PASS: ${{ secrets.REVERSEUSB_STORE_PASS }}
@@ -43,11 +37,11 @@ jobs:
           KEY_PASS: ${{ secrets.REVERSEUSB_KEY_PASS }}
         run: |
           set -euo pipefail
-          src="$RUNNER_TEMP/reverseusb-v07/app/build/outputs/apk/debug/app-debug.apk"
+          src="$RUNNER_TEMP/reverseusb-v071/app/build/outputs/apk/debug/app-debug.apk"
           mkdir -p "$RUNNER_TEMP/reverseusb-artifacts"
-          dest="$RUNNER_TEMP/reverseusb-artifacts/ReverseUSB-v0.7-alpha.apk"
-
+          dest="$RUNNER_TEMP/reverseusb-artifacts/ReverseUSB-v0.7.1-alpha.apk"
           if [ -z "$KEYSTORE_B64$STORE_PASS$KEY_ALIAS$KEY_PASS" ]; then
+            echo '::warning::No persistent signing secrets. Debug signature may change between builds.'
             cp "$src" "$dest"
           else
             test -n "$KEYSTORE_B64" && test -n "$STORE_PASS" && test -n "$KEY_ALIAS" && test -n "$KEY_PASS"
@@ -57,11 +51,9 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$dest" "$src"
           fi
-
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$dest"
-
       - uses: actions/upload-artifact@v4
         with:
-          name: ReverseUSB-0.7-alpha-APK
+          name: ReverseUSB-0.7.1-alpha-APK
           path: ${{ runner.temp }}/reverseusb-artifacts/*.apk
           if-no-files-found: error
