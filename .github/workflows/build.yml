@@ -17,6 +17,10 @@ jobs:
       - name: Extract source code
         run: unzip -o ReverseUSB_0.3-alpha_source.zip -x '.github/*'
 
+      - name: Fix Process ambiguity
+        run: |
+          sed -i 's/Process proc=/java.lang.Process proc=/' app/src/main/java/id/reverseusb/DisplayShellService.java
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
