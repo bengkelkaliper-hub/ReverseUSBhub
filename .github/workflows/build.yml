@@ -18,6 +18,10 @@ jobs:
       - name: Extract source code
         run: unzip -o ReverseUSB_0.1-alpha_source.zip
 
+      - name: Fix Java variable conflict
+        run: |
+          sed -i 's/onCreate(Bundle b){super.onCreate(b);/onCreate(Bundle savedState){super.onCreate(savedState);/' app/src/main/java/id/reverseusb/MainActivity.java
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -45,4 +49,3 @@ jobs:
           name: ReverseUSB-alpha-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          
