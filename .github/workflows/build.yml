@@ -1,4 +1,4 @@
-name: Build ReverseUSB 0.2 APK
+name: Build ReverseUSB 0.3 APK
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract source code
-        run: unzip -o ReverseUSB_0.2-alpha_source.zip
+        run: unzip -o ReverseUSB_0.3-alpha_source.zip -x '.github/*'
 
       - uses: actions/setup-java@v5
         with:
@@ -37,6 +37,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ReverseUSB-0.2-alpha-APK
+          name: ReverseUSB-0.3-alpha-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
