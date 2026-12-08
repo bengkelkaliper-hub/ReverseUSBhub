@@ -4,3 +4,5 @@ Install the same debug APK on both Android devices. Open both apps, connect a US
 Benchmark sends 8 MiB of deterministic bytes each way with data comparison and SHA-256. Throughput includes generation/hash overhead; it is not raw bus speed or storage throughput.
 AOA support, USB role switching, re-enumeration, accessory read cancellation, and physical throughput require real hardware. No runtime claims before testing. 
 Build: JDK 17, Gradle 8.9, SDK 35, AGP 8.7.3. Run gradle :app:assembleDebug.
+
+CI artifact: USBData-v0.1.0 (debug APK and SHA256SUMS.txt). The main branch is intentionally unchanged.
