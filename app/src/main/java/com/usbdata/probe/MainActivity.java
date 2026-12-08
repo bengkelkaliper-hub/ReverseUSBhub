@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
   private static final String PERM="com.usbdata.probe.PERMISSION";
-  private static final int BLOCK=16384, COUNT=512, MAGIC=0x55534431;
+  private static final int BLOCK=16383, COUNT=512, MAGIC=0x55534432, CONTROL=63;
   private final ExecutorService worker=Executors.newSingleThreadExecutor();
   private final AtomicBoolean busy=new AtomicBoolean();
   private volatile boolean cancelled;
@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
   private final BroadcastReceiver events=new BroadcastReceiver(){
     @Override public void onReceive(Context c,Intent i){
       if(PERM.equals(i.getAction())){
-        if(!i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false)){note("USB permission callback: verify actual grant; tap the same button again if needed.");return;}
+        if(!i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false)){note("USB permission callback denied or missing grant; tap again only after granting.");return;}
         if("host".equals(mode)) scanHost(); else if("accessory".equals(mode)) scanAccessory();
       } else if(UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(i.getAction()) && "accessory".equals(mode)) {
         stop(); note("Accessory disconnected");
@@ -40,8 +40,8 @@ public class MainActivity extends Activity {
   @Override public void onCreate(Bundle state){
     super.onCreate(state); usb=(UsbManager)getSystemService(USB_SERVICE);
     LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,24); root.setBackgroundColor(0xff101722);
-    TextView title=new TextView(this); title.setText("USBData  /  0.1.1"); title.setTextSize(26); title.setTextColor(0xff55e6a0); root.addView(title);
-    TextView info=new TextView(this); info.setText("AOA cable probe • 8 MiB each direction\nRedmi Pad 2 = HOST; Xiaomi 13T = ACCESSORY in tested topology. Hub storage is ignored. Start receiver after handshake. Keep screens awake."); info.setTextColor(Color.WHITE); root.addView(info);
+    TextView title=new TextView(this); title.setText("USBData  /  0.1.2"); title.setTextSize(26); title.setTextColor(0xff55e6a0); root.addView(title);
+    TextView info=new TextView(this); info.setText("AOA cable probe • ~8 MiB each direction\nRedmi Pad 2 = HOST; Xiaomi 13T = ACCESSORY in tested topology. Hub storage is ignored. Start receiver after handshake. Keep screens awake."); info.setTextColor(Color.WHITE); root.addView(info);
     host=new Button(this);host.setText("HOST — Connect / benchmark");root.addView(host);host.setOnClickListener(v->scanHost());
     receiver=new Button(this);receiver.setText("ACCESSORY — Receive / benchmark");root.addView(receiver);receiver.setOnClickListener(v->scanAccessory());
     Button cancel=new Button(this);cancel.setText("Cancel / disconnect session");root.addView(cancel);cancel.setOnClickListener(v->stop());
@@ -54,12 +54,12 @@ public class MainActivity extends Activity {
     note("Host feature="+getPackageManager().hasSystemFeature("android.hardware.usb.host")+"; accessory feature="+getPackageManager().hasSystemFeature("android.hardware.usb.accessory"));
   }
   private void note(String s){runOnUiThread(()->{log.append(s+"\n");scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));});}
-  private PendingIntent permission(){return PendingIntent.getBroadcast(this,0,new Intent(PERM).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE);}
+  private PendingIntent permission(){return PendingIntent.getBroadcast(this,0,new Intent(PERM).setPackage(getPackageName()),(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));}
   private void stop(){cancelled=true;Closeable c=active;if(c!=null)new Thread(()->{try{c.close();}catch(Exception ignored){}}).start();note("Cancel requested");}
   private void start(String name,Task t){
     if(!busy.compareAndSet(false,true)){note("Session already active");return;}cancelled=false;mode=name;
     runOnUiThread(()->{host.setEnabled(false);receiver.setEnabled(false);});
-    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{host.setEnabled(true);receiver.setEnabled(true);});}});
+    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reset both sessions: unplug cable, reconnect, repeat handshake before retry.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{host.setEnabled(true);receiver.setEnabled(true);});}});
   }
   interface Task {void run() throws Exception;}
   private boolean aoa(UsbDevice d){return d.getVendorId()==0x18d1&&(d.getProductId()==0x2d00||d.getProductId()==0x2d01);}
@@ -115,7 +115,22 @@ public class MainActivity extends Activity {
     });
   }
   private void bulk(UsbDeviceConnection c,UsbEndpoint ep,byte[] b)throws IOException{
-    int offset=0;while(offset<b.length){if(cancelled)throw new IOException("cancelled");int n=c.bulkTransfer(ep,b,offset,b.length-offset,15000);if(n<=0)throw new IOException("bulk "+ep.getAddress()+" failed: "+n);offset+=n;}
+    int offset=0,zeros=0;
+    long deadline=SystemClock.elapsedRealtime()+15000;
+    while(offset<b.length){
+      if(cancelled)throw new IOException("cancelled");
+      int remaining=(int)(deadline-SystemClock.elapsedRealtime());
+      if(remaining<=0)throw new IOException("bulk deadline ep="+ep.getAddress()+" offset="+offset+"/"+b.length);
+      int n=c.bulkTransfer(ep,b,offset,b.length-offset,remaining);
+      if(n<0)throw new IOException("bulk ep="+ep.getAddress()+" result="+n+" offset="+offset+"/"+b.length);
+      if(n==0){
+        if(ep.getDirection()!=UsbConstants.USB_DIR_IN||++zeros>32)throw new IOException("bulk no progress ep="+ep.getAddress()+" offset="+offset);
+        if(zeros==1)note("USB IN zero-length completion skipped");
+        continue;
+      }
+      if(n>b.length-offset)throw new IOException("Invalid USB completion length "+n);
+      offset+=n;
+    }
   }
   private void scanAccessory(){
     if(busy.get())return;mode="accessory";UsbAccessory[] a=usb.getAccessoryList();
@@ -129,28 +144,51 @@ public class MainActivity extends Activity {
       note("Accessory ready — waiting for HOST benchmark");
       final Runnable timeout=()->{note("Accessory watchdog: cancel after 120 seconds");stop();};
       Handler h=new Handler(Looper.getMainLooper());h.postDelayed(timeout,120000);
-      try{benchmark(false,new Pipe(){public void send(byte[] b)throws IOException{if(cancelled)throw new IOException("cancelled");out.write(b);}public void recv(byte[] b)throws IOException{int o=0;while(o<b.length){if(cancelled)throw new IOException("cancelled");int n=in.read(b,o,b.length-o);if(n<=0)throw new EOFException();o+=n;}}});}finally{h.removeCallbacks(timeout);}
+      try{benchmark(false,new Pipe(){
+        private final byte[] scratch=new byte[16384];
+        private int pos=0,limit=0;
+        public void send(byte[] b)throws IOException{if(cancelled)throw new IOException("cancelled");out.write(b);}
+        public void recv(byte[] b)throws IOException{
+          int o=0;
+          while(o<b.length){
+            if(cancelled)throw new IOException("cancelled");
+            if(pos==limit){int n=in.read(scratch);if(n<0)throw new EOFException("Accessory read ended at "+o+"/"+b.length);if(n==0)throw new IOException("Accessory read made no progress");pos=0;limit=n;}
+            int take=Math.min(limit-pos,b.length-o);System.arraycopy(scratch,pos,b,o,take);pos+=take;o+=take;
+          }
+        }
+      });}finally{h.removeCallbacks(timeout);}
     });
   }
   interface Pipe{void send(byte[] b)throws IOException;void recv(byte[] b)throws IOException;}
   private void benchmark(boolean isHost,Pipe p)throws Exception{
-    byte[] header=new byte[BLOCK];ByteBuffer.wrap(header).putInt(MAGIC).putInt(COUNT);
+    note("Session protocol 2: data frame="+BLOCK+" control="+CONTROL+" bytes; "+(isHost?"HOST":"ACCESSORY"));
+    byte[] header=new byte[CONTROL];ByteBuffer.wrap(header).putInt(MAGIC).putInt(COUNT);
     if(isHost){p.send(header);p.recv(header);}else{p.recv(header);}
     ByteBuffer hb=ByteBuffer.wrap(header);
     if(hb.getInt()!=MAGIC||hb.getInt()!=COUNT)throw new IOException("Invalid protocol header");
     if(!isHost)p.send(header);
+    note("Session header verified");
     byte[] block=new byte[BLOCK],expected=new byte[BLOCK];
     for(int phase=0;phase<2;phase++){
-      boolean sending=isHost==(phase==0);Random rng=new Random(12345L+phase);MessageDigest md=MessageDigest.getInstance("SHA-256");long start=System.nanoTime();
+      boolean sending=isHost==(phase==0);note("Phase "+phase+" "+(sending?"TX":"RX")+" started");Random rng=new Random(12345L+phase);MessageDigest md=MessageDigest.getInstance("SHA-256");long start=System.nanoTime();
       for(int i=0;i<COUNT;i++){if(cancelled)throw new IOException("cancelled");rng.nextBytes(expected);
         if(sending){p.send(expected);md.update(expected);}else{p.recv(block);if(!Arrays.equals(block,expected))throw new IOException("Mismatch at phase "+phase+" block "+i);md.update(block);}
       }
-      double sec=(System.nanoTime()-start)/1e9;StringBuilder hash=new StringBuilder();for(byte b:md.digest())hash.append(String.format(Locale.US,"%02x",b&255));
+      double sec=(System.nanoTime()-start)/1e9;byte[] digest=md.digest();StringBuilder hash=new StringBuilder();for(byte b:digest)hash.append(String.format(Locale.US,"%02x",b&255));
       note(String.format(Locale.US,"%s %.2f MB/s (%d bytes, %.2fs) SHA256=%s",sending?"TX":"RX",COUNT*(double)BLOCK/1e6/sec,COUNT*BLOCK,sec,hash));
-      byte[] ack=new byte[BLOCK];ByteBuffer.wrap(ack).putInt(MAGIC).putInt(phase);
-      if(sending){p.recv(ack);ByteBuffer a=ByteBuffer.wrap(ack);if(a.getInt()!=MAGIC||a.getInt()!=phase)throw new IOException("Invalid ACK");}else p.send(ack);
+      byte[] ack=new byte[CONTROL];
+      if(sending){
+        note("Phase "+phase+" awaiting receiver digest ACK");p.recv(ack);
+        ByteBuffer a=ByteBuffer.wrap(ack);byte[] remote=new byte[32];
+        if(a.getInt()!=MAGIC||a.getInt()!=phase)throw new IOException("Invalid ACK for phase "+phase);
+        a.get(remote);if(!MessageDigest.isEqual(digest,remote))throw new IOException("Remote digest mismatch phase "+phase);
+        note("Phase "+phase+" VERIFIED: remote SHA-256 matches");
+      }else{
+        ByteBuffer.wrap(ack).putInt(MAGIC).putInt(phase).put(digest);
+        note("Phase "+phase+" sending digest ACK");p.send(ack);note("Phase "+phase+" digest ACK sent");
+      }
     }
-    note("PASS: bidirectional 8 MiB synthetic data; payload verification + SHA-256. Not a file-transfer test.");
+    note("PASS: bidirectional "+(BLOCK*COUNT)+" bytes per direction; deterministic payload and receiver SHA-256 ACK. Not a file-transfer test.");
   }
   @Override protected void onDestroy(){stop();unregisterReceiver(events);worker.shutdownNow();super.onDestroy();}
 }
