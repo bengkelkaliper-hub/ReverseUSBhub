@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
   private final BroadcastReceiver events=new BroadcastReceiver(){
     @Override public void onReceive(Context c,Intent i){
       if(PERM.equals(i.getAction())){
-        if(!i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false)){note("USB permission denied. Retry manually.");return;}
+        if(!i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false)){note("USB permission callback: verify actual grant; tap the same button again if needed.");return;}
         if("host".equals(mode)) scanHost(); else if("accessory".equals(mode)) scanAccessory();
       } else if(UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(i.getAction()) && "accessory".equals(mode)) {
         stop(); note("Accessory disconnected");
@@ -40,8 +40,8 @@ public class MainActivity extends Activity {
   @Override public void onCreate(Bundle state){
     super.onCreate(state); usb=(UsbManager)getSystemService(USB_SERVICE);
     LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,24); root.setBackgroundColor(0xff101722);
-    TextView title=new TextView(this); title.setText("USBData  /  0.1.0"); title.setTextSize(26); title.setTextColor(0xff55e6a0); root.addView(title);
-    TextView info=new TextView(this); info.setText("AOA cable probe • 8 MiB each direction\nOpen this app on both phones. Enable OTG on the host if needed. Start receiver after host handshake. Keep screens awake."); info.setTextColor(Color.WHITE); root.addView(info);
+    TextView title=new TextView(this); title.setText("USBData  /  0.1.1"); title.setTextSize(26); title.setTextColor(0xff55e6a0); root.addView(title);
+    TextView info=new TextView(this); info.setText("AOA cable probe • 8 MiB each direction\nRedmi Pad 2 = HOST; Xiaomi 13T = ACCESSORY in tested topology. Hub storage is ignored. Start receiver after handshake. Keep screens awake."); info.setTextColor(Color.WHITE); root.addView(info);
     host=new Button(this);host.setText("HOST — Connect / benchmark");root.addView(host);host.setOnClickListener(v->scanHost());
     receiver=new Button(this);receiver.setText("ACCESSORY — Receive / benchmark");root.addView(receiver);receiver.setOnClickListener(v->scanAccessory());
     Button cancel=new Button(this);cancel.setText("Cancel / disconnect session");root.addView(cancel);cancel.setOnClickListener(v->stop());
@@ -63,11 +63,34 @@ public class MainActivity extends Activity {
   }
   interface Task {void run() throws Exception;}
   private boolean aoa(UsbDevice d){return d.getVendorId()==0x18d1&&(d.getProductId()==0x2d00||d.getProductId()==0x2d01);}
+  private boolean phoneCandidate(UsbDevice d){
+    boolean mtp=false,adb=false,storage=false;
+    for(int j=0;j<d.getInterfaceCount();j++){
+      UsbInterface u=d.getInterface(j);
+      int cl=u.getInterfaceClass(),sub=u.getInterfaceSubclass(),pr=u.getInterfaceProtocol();
+      if(cl==8)storage=true;
+      if(cl==6&&sub==1&&pr==1)mtp=true;
+      if(cl==255&&sub==66&&pr==1)adb=true;
+    }
+    return !storage&&(mtp&&adb || (d.getVendorId()==0x2717&&mtp));
+  }
   private void scanHost(){
     if(busy.get())return;mode="host";
     Collection<UsbDevice> ds=usb.getDeviceList().values();note("USB devices="+ds.size());
-    if(ds.size()!=1){note("Connect exactly one peer phone using a data cable; check OTG and USB role.");return;}
-    UsbDevice d=ds.iterator().next();note(String.format(Locale.US,"VID=%04x PID=%04x interfaces=%d",d.getVendorId(),d.getProductId(),d.getInterfaceCount()));
+    List<UsbDevice> ready=new ArrayList<>(), peers=new ArrayList<>();
+    for(UsbDevice candidate:ds){
+      boolean accessoryMode=aoa(candidate), phone=phoneCandidate(candidate);
+      note(String.format(Locale.US,"VID=%04x PID=%04x %s / %s [%s]",candidate.getVendorId(),candidate.getProductId(),candidate.getManufacturerName(),candidate.getProductName(),accessoryMode?"AOA":phone?"phone candidate":"ignored peripheral"));
+      for(int j=0;j<candidate.getInterfaceCount();j++){
+        UsbInterface u=candidate.getInterface(j);
+        note(String.format(Locale.US,"  iface %d class=%02x subclass=%02x protocol=%02x endpoints=%d",u.getId(),u.getInterfaceClass(),u.getInterfaceSubclass(),u.getInterfaceProtocol(),u.getEndpointCount()));
+      }
+      if(accessoryMode)ready.add(candidate);else if(phone)peers.add(candidate);
+    }
+    if(ds.isEmpty()){note("No host-visible devices. If this phone is charging from the other, press HOST on the other device; this phone is DEVICE.");return;}
+    if(ready.size()+peers.size()!=1){note("Expected exactly one PHONE candidate, not one total USB device. Candidates="+(ready.size()+peers.size())+". Disconnect additional phones, leave hub/storage attached.");return;}
+    UsbDevice d=ready.isEmpty()?peers.get(0):ready.get(0);
+    note(String.format(Locale.US,"SELECTED VID=%04x PID=%04x (%s)",d.getVendorId(),d.getProductId(),d.getProductName()));
     if(!usb.hasPermission(d)){usb.requestPermission(d,permission());return;}
     start("host",()->{
       UsbDeviceConnection conn=usb.openDevice(d);if(conn==null)throw new IOException("openDevice failed");active=conn::close;
@@ -78,7 +101,7 @@ public class MainActivity extends Activity {
         String[] ids={"USBData","PhoneBridge","USBData cable benchmark","0.1","https://example.invalid/usbdata","USBDataProbe"};
         for(int i=0;i<ids.length;i++){byte[] b=(ids[i]+"\0").getBytes(StandardCharsets.UTF_8);if(conn.controlTransfer(0x40,52,0,i,b,b.length,2000)!=b.length)throw new IOException("AOA string "+i+" failed");}
         int result=conn.controlTransfer(0x40,53,0,0,null,0,2000);
-        note("AOA START result="+result+"; wait for re-enumeration. Open receiver, then tap HOST again.");return;
+        if(result<0)throw new IOException("AOA START failed: "+result);note("AOA START result="+result+"; wait for re-enumeration. On the other phone tap ACCESSORY, then tap HOST here again.");return;
       }
       UsbInterface chosen=null;UsbEndpoint in=null,out=null;
       for(int j=0;j<d.getInterfaceCount();j++){UsbInterface u=d.getInterface(j);UsbEndpoint a=null,b=null;
