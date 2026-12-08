@@ -9,3 +9,5 @@ CI artifact: USBData-v0.1.1 (debug APK and SHA256SUMS.txt). The main branch is i
 
 ## V0.1.1 evidence-driven fix
 Host selection ignores unrelated USB storage and logs every interface. Observed topology: Redmi Pad 2 host; Xiaomi 13T device 2717:ff48 (MTP+ADB), alongside mass storage 349c:0418. AOA candidate 18d1:2d00/2d01. Only one phone candidate may be selected; no arbitrary control transfers to storage. Manual second HOST tap after re-enumeration is intentional. Historical AOA transitions do not prove USBData payload transfer. Both devices must run the same APK and competing USB apps should be closed. No source or device logs containing serial numbers are committed.
+
+CI artifact: USBData-v0.1.1 (APK and checksum).
