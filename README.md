@@ -14,3 +14,5 @@ CI artifact: USBData-v0.1.1 (APK and checksum).
 
 ## V0.1.2
 Host log confirmed AOA v2, 18d1:2d01, 512-byte endpoints, host TX 8 MiB at 10.79 MB/s, then zero-byte IN completion. No receiver log was available. Candidate fixes: bounded IN zero-length handling, non-multiple-of-512/64 frame lengths (16383 data and 63 control), 16KiB accessory read buffer with retained overflow, explicit per-phase remote SHA-256 ACK, package-scoped mutable USB permission callback, and phase diagnostics. Protocol is incompatible with v0.1.1: install same version on both peers. 8388096 bytes per direction. Failure requires manual unplug/reconnect; no arbitrary retransmission. Build is not physical validation.
+
+CI artifact: USBData-v0.1.2 (APK and checksum).
