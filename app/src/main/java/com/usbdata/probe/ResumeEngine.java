@@ -105,6 +105,8 @@ final class ResumeEngine {
    m.check();TransferEngine.Meta x=meta[i];long action=val(w,OFFER,i);Entry e=new Entry(root,id,i,x.name,x.size);
    if(action==PAUSE||action==REMOVE){if(e.complete)m.published(i,x.name,e.locator);if(action==REMOVE&&!e.complete)e.remove();w.send(msg(ACK,i,action,null));m.row(i,x.name,e.complete?x.size:action==REMOVE?0:e.offset,x.size,0,e.complete?"Selesai":status(action));continue;}
    if(action!=GO)throw new IOException("Invalid action");
+   // Current staged-copy design needs space for remaining checkpoint bytes plus final file.
+   if(!e.complete&&e.part.getUsableSpace()<x.size+(x.size-e.offset))throw new IOException("Insufficient free space for resumable staged copy");
    MessageDigest full=TransferEngine.sha();byte[] pre;
    if(e.complete)pre=e.finalHash;else{
     try(RandomAccessFile f=new RandomAccessFile(e.part,"rw")){f.setLength(e.offset);}
