@@ -234,7 +234,7 @@ public class MainActivity extends Activity {
     pairingDisplay=txt("Tekan Siap menerima untuk membuat kode.",15,BLUE,true);pairingDisplay.setTextIsSelectable(true);add(manualOptions,pairingDisplay,10);
     copyPairing=action("Salin kode pairing",PALE,BLUE,44);copyPairing.setEnabled(false);copyPairing.setOnClickListener(v->{if(!visiblePairing.isEmpty()){android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("ShareC pairing",visiblePairing));Toast.makeText(this,"Kode disalin. Bagikan hanya ke pengirim yang dipercaya.",Toast.LENGTH_LONG).show();}});add(manualOptions,copyPairing,8);
     stopWaiting=action("Batalkan menunggu",0xffffe9e9,0xffa62129,44);stopWaiting.setOnClickListener(v->stop());stopWaiting.setVisibility(View.GONE);add(wirelessOptions,stopWaiting,8);
-    transport.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(!busy.get()){closeDiscovery();autoStarted=false;updateConnectionUi();if(currentScreen==CONNECT)maybeAutoDiscover();}}public void onNothingSelected(AdapterView<?> p){}});
+    transport.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(!busy.get()){closeDiscovery();autoStarted=false;if(!isWireless())closeLocalNetwork();updateConnectionUi();if(currentScreen==CONNECT)maybeAutoDiscover();}}public void onNothingSelected(AdapterView<?> p){}});
     monitorScreen=column();pad(monitorScreen,16);add(content,monitorScreen,0);
     transferCard=panel(monitorScreen,0);
     progress=txt("Siap",15,DARK,true);add(transferCard,progress,0);
@@ -388,9 +388,9 @@ public class MainActivity extends Activity {
     beginRadar();discoverStatus.setText("Mencari penerima ShareC…");
     discovery=new LocalDiscovery(this,new LocalDiscovery.Listener(){
       public void status(String msg){discoverStatus.setText(msg);}
-      public void peer(String id,String name,InetAddress addr,int port){if(!busy.get()&&currentScreen==CONNECT&&!manualMode){
+      public void peer(String id,String name,InetAddress addr,int port,android.net.Network network){if(!busy.get()&&currentScreen==CONNECT&&!manualMode){
         View old=peerButtons.remove(id);if(old!=null)peerList.removeView(old);
-        Button p=action(name+"  ›",PALE,BLUE,54);p.setOnClickListener(v->connectAuto(addr,port));add(peerList,p,6);peerButtons.put(id,p);discoverStatus.setText(peerButtons.size()+" perangkat ShareC ditemukan");
+        Button p=action(name+"  ›",PALE,BLUE,54);p.setOnClickListener(v->connectAuto(addr,port,network));add(peerList,p,6);peerButtons.put(id,p);discoverStatus.setText(peerButtons.size()+" perangkat ShareC ditemukan");
       }}
       public void lost(String id){View p=peerButtons.remove(id);if(p!=null)peerList.removeView(p);discoverStatus.setText(peerButtons.isEmpty()?"Mencari penerima ShareC…":peerButtons.size()+" perangkat ditemukan");}
     });discovery.search();
@@ -404,7 +404,7 @@ public class MainActivity extends Activity {
         runOnUiThread(()->{if(!destroyed&&!cancelled&&busy.get()){
           beginRadar();discoverStatus.setText("Menunggu permintaan transfer…");
           discovery=new LocalDiscovery(this,new LocalDiscovery.Listener(){
-            public void status(String msg){discoverStatus.setText(msg);}public void peer(String id,String n,InetAddress a,int p){}public void lost(String id){}
+            public void status(String msg){discoverStatus.setText(msg);}public void peer(String id,String n,InetAddress a,int p,android.net.Network network){}public void lost(String id){}
           });discovery.advertise(deviceName(),server.getLocalPort());connectStatus.setText("Penerima terlihat selama 2 menit. Tunggu permintaan.");
         }});
         try(Socket socket=server.accept()){
@@ -417,10 +417,10 @@ public class MainActivity extends Activity {
       }
     });
   }
-  private void connectAuto(InetAddress addr,int port){
+  private void connectAuto(InetAddress addr,int port,android.net.Network resolvedNetwork){
     if(busy.get()||!prepare())return;closeDiscovery();
     start("wireless",()->{
-      android.net.Network n=localNetwork==null?null:localNetwork.network;
+      android.net.Network n=resolvedNetwork!=null?resolvedNetwork:localNetwork==null?null:localNetwork.network;
       try(Socket socket=n==null?new Socket():n.getSocketFactory().createSocket()){
         active=socket;if(cancelled)throw new IOException("Cancelled");socket.connect(new InetSocketAddress(addr,port),12000);
         WirelessWire wire=WirelessWire.auto(socket,true,deviceName(),this::confirmPeer);
@@ -455,20 +455,20 @@ public class MainActivity extends Activity {
     if(action==2&&Build.VERSION.SDK_INT<29){networkSettings.performClick();return;}
     String permission=Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":android.Manifest.permission.ACCESS_FINE_LOCATION;
     if(checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED){pendingNetworkAction=action;requestPermissions(new String[]{permission},106);return;}
-    if(action==1){closeDiscovery();ensureLocalNetwork().createHotspot();}
+    if(action==1){closeLocalNetwork();ensureLocalNetwork().createHotspot();}
     else if(action==2){
       LinearLayout fields=column();pad(fields,16);EditText ssid=new EditText(this),pass=new EditText(this);ssid.setHint("SSID hotspot");ssid.setSingleLine(true);pass.setHint("Sandi Wi-Fi");pass.setSingleLine(true);pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);add(fields,ssid,0);add(fields,pass,8);
-      new AlertDialog.Builder(this).setTitle("Gabung hotspot lokal").setView(fields).setPositiveButton("Hubungkan",(d,w)->{closeDiscovery();ensureLocalNetwork().join(ssid.getText().toString().trim(),pass.getText().toString());}).setNegativeButton("Batal",null).show();
-    }else if(action==3){closeDiscovery();directMode=true;beginRadar();ensureLocalNetwork().direct(uiMode==TransferEngine.RECEIVE,deviceName());}
+      new AlertDialog.Builder(this).setTitle("Gabung hotspot lokal").setView(fields).setPositiveButton("Hubungkan",(d,w)->{closeLocalNetwork();ensureLocalNetwork().join(ssid.getText().toString().trim(),pass.getText().toString());}).setNegativeButton("Batal",null).show();
+    }else if(action==3){closeLocalNetwork();directMode=true;beginRadar();ensureLocalNetwork().direct(uiMode==TransferEngine.RECEIVE,deviceName());}
   }
   @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
     super.onRequestPermissionsResult(request,permissions,results);
     if(request==106){int a=pendingNetworkAction;pendingNetworkAction=0;if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)networkAction(a);else discoverStatus.setText("Izin jaringan sekitar ditolak. Gunakan Wi-Fi biasa.");}
-    else if(request==103&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)maybeAutoDiscover();
+    else if(request==103&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED){autoStarted=false;maybeAutoDiscover();}
   }
   private final Set<String> historyRecorded=new HashSet<>();
   private void recordHistory(boolean sender,String name,long size,String locator){
-    String key=(sender?"Kirim":"Terima")+":"+name+":"+size+":"+String.valueOf(locator);
+    String key=(sender?"Kirim:"+queueId:"Terima")+":"+name+":"+size+":"+String.valueOf(locator);
     if(!historyRecorded.add(key))return;
     try{
       org.json.JSONArray old=new org.json.JSONArray(getPreferences(MODE_PRIVATE).getString("history","[]")),items=new org.json.JSONArray();
@@ -910,5 +910,7 @@ public class MainActivity extends Activity {
     }
     note("PASS: bidirectional "+(BLOCK*COUNT)+" bytes per direction; deterministic payload and receiver SHA-256 ACK. Not a file-transfer test.");
   }
+  @Override protected void onStop(){super.onStop();if(!busy.get()&&currentScreen==CONNECT&&!directMode){closeDiscovery();autoStarted=false;}}
+  @Override protected void onResume(){super.onResume();if(currentScreen==CONNECT&&!directMode)mainHandler.post(()->maybeAutoDiscover());}
   @Override protected void onDestroy(){destroyed=true;mainHandler.removeCallbacks(linkPoll);stop();closeLocalNetwork();unregisterReceiver(events);worker.shutdownNow();super.onDestroy();}
 }
