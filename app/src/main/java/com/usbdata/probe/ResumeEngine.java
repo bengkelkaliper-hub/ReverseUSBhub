@@ -76,13 +76,14 @@ final class ResumeEngine {
     if(offset<0||offset>x.size||(offset!=x.size&&offset%CHUNK!=0))throw new IOException("Invalid resume offset");
     MessageDigest full=TransferEngine.sha();InputStream input=s.stream();
     TransferEngine.equal(prefix(input,offset,full,m),expected);
-    long done=offset,start=System.nanoTime();m.row(i,x.name,done,x.size,0,offset>0?"Melanjutkan":"Mengirim");
+    long done=offset,start=System.nanoTime(),payloadNs=0,ackNs=0;int chunks=0;m.row(i,x.name,done,x.size,0,offset>0?"Melanjutkan":"Mengirim");
     while(done<x.size){
      m.check();action=m.action(i);w.send(msg(ACTION,i,action,null));
      if(action!=GO){if(val(w,ACK,i)!=action)throw new IOException("Action mismatch");m.row(i,x.name,action==REMOVE?0:done,x.size,0,status(action));break;}
      long n=Math.min(CHUNK,x.size-done);
-     byte[] d=TransferEngine.payload(w,new DigestInputStream(new Limit(input,n),full),null,n,true,silent(m),x.name);
-     w.send(msg(CHECKPOINT,i,done+n,d));TransferEngine.equal(d,TransferEngine.digestFrom(w,ACK,i,done+n));done+=n;
+     long tick=System.nanoTime();byte[] d=TransferEngine.payload(w,new DigestInputStream(new Limit(input,n),full),null,n,true,silent(m),x.name);payloadNs+=System.nanoTime()-tick;tick=System.nanoTime();
+     w.send(msg(CHECKPOINT,i,done+n,d));TransferEngine.equal(d,TransferEngine.digestFrom(w,ACK,i,done+n));done+=n;ackNs+=System.nanoTime()-tick;chunks++;
+     if(chunks%16==0)m.log(String.format(Locale.US,"PROFILE TX chunks=%d payload+read+hash=%.2fs checkpoint-ACK wait=%.2fs",chunks,payloadNs/1e9,ackNs/1e9));
      m.row(i,x.name,done,x.size,(done-offset)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9),"Mengirim");
     }
     if(action!=GO)continue;
@@ -108,20 +109,20 @@ final class ResumeEngine {
     try(RandomAccessFile f=new RandomAccessFile(e.part,"rw")){f.setLength(e.offset);}
     try(InputStream in=new BufferedInputStream(new FileInputStream(e.part))){pre=prefix(in,e.offset,full,m);}
    }
-   w.send(msg(OFFSET,i,e.offset,pre));long initial=e.offset,done=e.offset,start=System.nanoTime();
+   w.send(msg(OFFSET,i,e.offset,pre));long initial=e.offset,done=e.offset,start=System.nanoTime(),payloadNs=0,syncNs=0,journalNs=0;int chunks=0;
    m.row(i,x.name,done,x.size,0,e.complete?"Selesai":done>0?"Melanjutkan":"Menerima");
    while(done<x.size){
     action=val(w,ACTION,i);
     if(action!=GO){if(action!=PAUSE&&action!=REMOVE)throw new IOException("Invalid action");if(action==REMOVE)e.remove();w.send(msg(ACK,i,action,null));m.row(i,x.name,action==REMOVE?0:done,x.size,0,status(action));break;}
     long bytes=Math.min(CHUNK,x.size-done);
     if(e.part.getUsableSpace()<bytes)throw new IOException("Insufficient checkpoint storage");
-    byte[] d;
+    byte[] d;long tick=System.nanoTime();
     try(FileOutputStream raw=new FileOutputStream(e.part,true);BufferedOutputStream buf=new BufferedOutputStream(raw,256*1024)){
      d=TransferEngine.payload(w,null,new DigestOutputStream(buf,full),bytes,false,silent(m),x.name);
-     buf.flush();raw.getFD().sync();
+     payloadNs+=System.nanoTime()-tick;tick=System.nanoTime();buf.flush();raw.getFD().sync();syncNs+=System.nanoTime()-tick;
     }
     TransferEngine.equal(d,TransferEngine.digestFrom(w,CHECKPOINT,i,done+bytes));
-    e.save(done+bytes,false,new byte[32]);done+=bytes;w.send(msg(ACK,i,done,d));m.row(i,x.name,done,x.size,(done-initial)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9),"Menerima");
+    tick=System.nanoTime();e.save(done+bytes,false,new byte[32]);journalNs+=System.nanoTime()-tick;done+=bytes;w.send(msg(ACK,i,done,d));chunks++;if(chunks%16==0)m.log(String.format(Locale.US,"PROFILE RX chunks=%d payload+write+hash=%.2fs file-sync=%.2fs journal=%.2fs",chunks,payloadNs/1e9,syncNs/1e9,journalNs/1e9));m.row(i,x.name,done,x.size,(done-initial)/1e6/Math.max(.001,(System.nanoTime()-start)/1e9),"Menerima");
    }
    if(action!=GO)continue;
    action=val(w,ACTION,i);if(action!=GO){if(action!=REMOVE&&action!=PAUSE)throw new IOException("Invalid action");if(action==REMOVE&&!e.complete)e.remove();w.send(msg(ACK,i,action,null));m.row(i,x.name,e.complete?x.size:action==REMOVE?0:done,x.size,0,e.complete?"Selesai":status(action));continue;}
