@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 
 final class TransferEngine {
     static final int FRAME=16383, CONTROL=63, META=1023, DEPTH=4;
-    static final int MAGIC=0x55534433, BASELINE=0, FAST=1, SEND=2, RECEIVE=3;
+    static final int MAGIC=0x55534434, BASELINE=0, FAST=1, SEND=2, RECEIVE=3;
     static final int HELLO=10, FILE=11, READY=12, DIGEST=13, VERIFIED=14, DONE=15;
     static final long MAX_SIZE=1L<<40;
     static final int MAX_FILES=100;
