@@ -92,7 +92,7 @@ final class ResumeEngine {
     byte[] digest=full.digest();w.send(msg(FINAL,i,x.size,digest));TransferEngine.equal(digest,TransferEngine.digestFrom(w,FINISHED,i,x.size));m.row(i,x.name,x.size,x.size,0,"Selesai");m.log("VERIFIED "+x.name+" SHA256="+TransferEngine.hex(digest));
    }
   }
-  w.send(msg(END,-1,count,null));if(val(w,END,-1)!=count)throw new IOException("Batch close mismatch");
+  w.send(msg(END,-1,count,null));if(val(w,END,-1)!=count)throw new IOException("Batch close mismatch");m.log("QUEUE END: session closed; inspect per-file status");
  }
  static void receive(TransferEngine.Wire w,TransferEngine.Storage storage,File root,Monitor m)throws IOException{
   ByteBuffer h=read(w,BATCH,-1);long n=h.getLong();if(n<1||n>TransferEngine.MAX_FILES)throw new IOException("Invalid count");UUID id=uuid(hash(h));int count=(int)n;
@@ -138,6 +138,6 @@ final class ResumeEngine {
    }
    w.send(msg(FINISHED,i,x.size,digest));m.row(i,x.name,x.size,x.size,0,"Selesai");m.log("SAVED "+x.name+" SHA256="+TransferEngine.hex(digest));
   }
-  if(val(w,END,-1)!=count)throw new IOException("Batch close mismatch");w.send(msg(END,-1,count,null));
+  if(val(w,END,-1)!=count)throw new IOException("Batch close mismatch");w.send(msg(END,-1,count,null));m.log("QUEUE END: session closed; inspect per-file status");
  }
 }
