@@ -313,7 +313,7 @@ public class MainActivity extends Activity {
     touch();final int selected=TransferEngine.negotiate(pipe,isHost,sessionMode);
     if(selected==TransferEngine.RECEIVE)runOnUiThread(()->{clearQueueViews();});
     else if(selected==TransferEngine.SEND)runOnUiThread(()->{if(queueRows.isEmpty()||queueRows.values().iterator().next().pause==null)showChosenQueue();});
-    note("Protocol 3 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
+    note("Protocol 4 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
     ResumeEngine.Monitor monitor=new ResumeEngine.Monitor(){
       public long action(int i){return queueActions.getOrDefault(i,ResumeEngine.GO);}
       public void row(int i,String name,long done,long total,double rate,String state){runOnUiThread(()->updateQueueRow(i,name,done,total,rate,state,selected==TransferEngine.SEND));}
@@ -402,7 +402,8 @@ public class MainActivity extends Activity {
     if(diagnosticView!=null)diagnosticView.setText(log.getText());
     if(s.startsWith("AOA START result="))progress.setText("Handshake berhasil. Mulai ACCESSORY, lalu HOST lagi.");
     else if(s.startsWith("Accessory ready"))progress.setText("Menunggu HOST memulai sesi");
-    else if(s.startsWith("Protocol 3 negotiation OK"))progress.setText("Terhubung • sesi berlangsung");
+    else if(s.startsWith("Protocol 4 negotiation OK"))progress.setText("Terhubung • sesi berlangsung");
+    else if(s.startsWith("QUEUE END:")){progress.setText("Sesi antrean selesai • lihat status setiap file");speedLine.setText("— MB/s");}
     else if(s.startsWith("PASS:")){progress.setText("Selesai • SHA-256 terverifikasi");bar.setProgress(1000);if(sessionMode==TransferEngine.BASELINE)amountLine.setText("Benchmark dua arah selesai");}
     else if(s.startsWith("ERROR:")||s.startsWith("Cancelled:")||s.startsWith("Cancel requested"))progress.setText(s.startsWith("ERROR:")?"Terputus • sambungkan lagi untuk lanjut":"Sesi dihentikan • checkpoint disimpan");
     else if(s.startsWith("No host-visible")||s.startsWith("No unique AOA")||s.startsWith("Expected exactly one")||s.startsWith("USB permission callback"))progress.setText(s);
