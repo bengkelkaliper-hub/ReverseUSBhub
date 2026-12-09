@@ -5,6 +5,8 @@ import java.net.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
+import java.security.spec.*;
+import java.security.interfaces.ECPublicKey;
 import java.util.*;
 import javax.crypto.*;
 import javax.crypto.spec.*;
@@ -52,6 +54,55 @@ final class WirelessWire implements TransferEngine.Wire {
   byte[] a=mac(secret,"client-to-server-key",c,s),b=mac(secret,"server-to-client-key",c,s);
   Arrays.fill(secret,(byte)0);socket.setSoTimeout(600000);
   return new WirelessWire(in,out,client?a:b,client?b:a);
+ }
+ // New discovery pairing: ephemeral ECDH + commitment/reveal + user-confirmed SAS.
+ // No pairing secret is published in mDNS. Names are untrusted until confirmed.
+ interface Approval {boolean confirm(String peer,String fingerprint)throws IOException;}
+ static byte[] digest(byte[]... pieces)throws IOException{
+  MessageDigest md=TransferEngine.sha();for(byte[] p:pieces)md.update(p);return md.digest();
+ }
+ static byte[] hello(KeyPair kp,String name)throws IOException{
+  byte[] pub=kp.getPublic().getEncoded(),label=name.getBytes(StandardCharsets.UTF_8);
+  if(label.length>128)label=Arrays.copyOf(label,128);
+  ByteArrayOutputStream b=new ByteArrayOutputStream();DataOutputStream d=new DataOutputStream(b);
+  d.write(random(32));d.writeShort(pub.length);d.write(pub);d.writeShort(label.length);d.write(label);d.flush();return b.toByteArray();
+ }
+ static byte[] receiveHello(DataInputStream in)throws IOException{
+  int n=in.readUnsignedShort();if(n<40||n>512)throw new IOException("Invalid pairing hello");return read(in,n);
+ }
+ static void sendHello(DataOutputStream out,byte[] b)throws IOException{out.writeShort(b.length);out.write(b);out.flush();}
+ static WirelessWire auto(Socket socket,boolean client,String localName,Approval approval)throws IOException{
+  final byte[] marker="ShareC-Auto-1".getBytes(StandardCharsets.US_ASCII);
+  try{
+   socket.setTcpNoDelay(true);socket.setSendBufferSize(512*1024);socket.setReceiveBufferSize(512*1024);socket.setSoTimeout(15000);
+   DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),256*1024));
+   DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),256*1024));
+   KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
+   KeyPair kp=gen.generateKeyPair();byte[] own=hello(kp,localName),peer,commit=digest(marker,own),other;
+   if(client){
+    out.write(marker);out.write(commit);out.flush();other=read(in,32);sendHello(out,own);peer=receiveHello(in);
+   }else{
+    TransferEngine.equal(marker,read(in,marker.length));other=read(in,32);out.write(commit);out.flush();peer=receiveHello(in);TransferEngine.equal(other,digest(marker,peer));sendHello(out,own);
+   }
+   TransferEngine.equal(other,digest(marker,peer));
+   DataInputStream h=new DataInputStream(new ByteArrayInputStream(peer));read(h,32);int pubLen=h.readUnsignedShort();
+   if(pubLen<1||pubLen>256)throw new IOException("Invalid public key");byte[] pub=read(h,pubLen);int labelLen=h.readUnsignedShort();
+   if(labelLen>128||h.available()!=labelLen)throw new IOException("Invalid peer label");
+   String name=new String(read(h,labelLen),StandardCharsets.UTF_8).replaceAll("[\\p{Cntrl}\\p{Cf}]"," ").trim();if(name.isEmpty())name="Perangkat ShareC";
+   PublicKey key=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(pub));
+   if(!(key instanceof ECPublicKey)||((ECPublicKey)key).getParams().getCurve().getField().getFieldSize()!=256)throw new IOException("Unsupported pairing key");
+   KeyAgreement ka=KeyAgreement.getInstance("ECDH");ka.init(kp.getPrivate());ka.doPhase(key,true);byte[] shared=ka.generateSecret();
+   byte[] transcript=digest(marker,client?own:peer,client?peer:own);
+   byte[] seed=mac(shared,"auto-extract",transcript,marker);Arrays.fill(shared,(byte)0);
+   byte[] a=mac(seed,"auto-client-key",transcript,marker),b=mac(seed,"auto-server-key",transcript,marker);
+   byte[] sas=mac(seed,"auto-compare",transcript,marker);Arrays.fill(seed,(byte)0);
+   String fingerprint=String.format(Locale.US,"%08d",Integer.toUnsignedLong(ByteBuffer.wrap(sas).getInt())%100000000L);
+   WirelessWire wire=new WirelessWire(in,out,client?a:b,client?b:a);socket.setSoTimeout(120000);
+   boolean approved=approval.confirm(name,fingerprint);
+   wire.send(new byte[]{(byte)(approved?1:0)});if(!approved)throw new IOException("Transfer declined locally");
+   byte[] accepted=new byte[1];wire.recv(accepted);if(accepted[0]!=1)throw new IOException("Transfer declined by peer");
+   socket.setSoTimeout(600000);return wire;
+  }catch(GeneralSecurityException e){throw new IOException("Automatic pairing failed",e);}
  }
  static Inet4Address localAddress(String ip)throws IOException{
   String[] p=ip.split("\\.",-1);if(p.length!=4)throw new IOException("Gunakan alamat IPv4 lokal");
