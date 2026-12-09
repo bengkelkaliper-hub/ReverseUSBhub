@@ -10,7 +10,7 @@ final class LocalDiscovery implements AutoCloseable {
  static final String TYPE="_sharec._tcp.";
  interface Listener {
   void status(String text);
-  void peer(String id,String name,InetAddress address,int port);
+  void peer(String id,String name,InetAddress address,int port,android.net.Network network);
   void lost(String id);
  }
  final NsdManager nsd;final WifiManager wifi;final Handler main=new Handler(Looper.getMainLooper());final Listener listener;
@@ -57,9 +57,9 @@ final class LocalDiscovery implements AutoCloseable {
    public void onResolveFailed(NsdServiceInfo i,int code){main.post(()->{resolving=false;present.remove(next.getServiceName());resolveNext();});}
    public void onServiceResolved(NsdServiceInfo i){main.post(()->{
     resolving=false;if(!closed&&present.contains(next.getServiceName())){
-     InetAddress addr=i.getHost();int port=i.getPort();byte[] version=i.getAttributes().get("v"),name=i.getAttributes().get("name");
+     InetAddress addr=null;for(InetAddress candidate:Build.VERSION.SDK_INT>=34?i.getHostAddresses():Collections.singletonList(i.getHost()))if(candidate instanceof Inet4Address&&candidate.isSiteLocalAddress()){addr=candidate;break;}int port=i.getPort();byte[] version=i.getAttributes().get("v"),name=i.getAttributes().get("name");
      if(addr instanceof Inet4Address&&addr.isSiteLocalAddress()&&port>0&&port<=65535&&version!=null&&"1".equals(new String(version,java.nio.charset.StandardCharsets.UTF_8)))
-       listener.peer(next.getServiceName(),clean(name==null?i.getServiceName():new String(name,java.nio.charset.StandardCharsets.UTF_8)),addr,port);
+       listener.peer(next.getServiceName(),clean(name==null?i.getServiceName():new String(name,java.nio.charset.StandardCharsets.UTF_8)),addr,port,Build.VERSION.SDK_INT>=34?i.getNetwork():null);
     }resolveNext();
    });}
   });}catch(Exception e){resolving=false;present.remove(next.getServiceName());resolveNext();}
