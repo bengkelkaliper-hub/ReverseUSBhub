@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
   };
   @Override public void onCreate(Bundle state){
     super.onCreate(state); usb=(UsbManager)getSystemService(USB_SERVICE);
-    buildUi();
+    buildUi();restoreQueue();
     refreshLink();mainHandler.postDelayed(linkPoll,1500);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     IntentFilter filter=new IntentFilter(PERM);filter.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
@@ -121,7 +121,7 @@ public class MainActivity extends Activity {
   private void pick(boolean send){
     if(busy.get())return;
     if(send){startActivityForResult(new Intent(this,PickerActivity.class),102);return;}
-    uiMode=TransferEngine.RECEIVE;updateSelection();
+    uiMode=TransferEngine.RECEIVE;clearQueueViews();updateSelection();
   }
   private void buildUi(){
     getWindow().setStatusBarColor(0xff1249bf);getWindow().setNavigationBarColor(BG);
@@ -171,11 +171,34 @@ public class MainActivity extends Activity {
     log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();
     updateSelection();
   }
+  private void saveQueue(){
+    try{
+      org.json.JSONArray rows=new org.json.JSONArray();
+      for(int i=0;i<chosenFiles.size();i++){
+        Uri u=chosenFiles.get(i);org.json.JSONObject item=new org.json.JSONObject();
+        item.put("uri",u.toString());item.put("name",chosenNames.get(u));item.put("action",queueActions.getOrDefault(i,ResumeEngine.GO));item.put("completed",completedRows.contains(i));rows.put(item);
+      }
+      getPreferences(MODE_PRIVATE).edit().putString("queueId",queueId.toString()).putString("queueRows",rows.toString()).apply();
+    }catch(Exception e){note("Queue persistence failed: "+e);}
+  }
+  private void restoreQueue(){
+    try{
+      android.content.SharedPreferences pref=getPreferences(MODE_PRIVATE);String json=pref.getString("queueRows",null);if(json==null)return;
+      org.json.JSONArray rows=new org.json.JSONArray(json);if(rows.length()>TransferEngine.MAX_FILES)return;
+      queueId=UUID.fromString(pref.getString("queueId",""));
+      for(int i=0;i<rows.length();i++){
+        org.json.JSONObject item=rows.getJSONObject(i);Uri u=Uri.parse(item.getString("uri"));
+        if(!"content".equals(u.getScheme())&&!"file".equals(u.getScheme()))throw new IOException("Invalid saved source");
+        chosenFiles.add(u);if(item.has("name"))chosenNames.put(u,item.getString("name"));queueActions.put(i,item.optLong("action",ResumeEngine.GO));if(item.optBoolean("completed"))completedRows.add(i);
+      }
+      if(!chosenFiles.isEmpty()){showChosenQueue();updateSelection();note("Saved transfer queue restored; reconnect to verify receiver checkpoints.");}
+    }catch(Exception e){chosenFiles.clear();chosenNames.clear();resetQueue();updateSelection();note("Saved queue could not be restored.");}
+  }
   private void resetQueue(){queueId=UUID.randomUUID();shownBatch=null;queueActions.clear();completedRows.clear();clearQueueViews();}
   private void clearQueueViews(){queueRows.clear();if(queuePanel!=null&&queuePanel.getChildCount()>1)queuePanel.removeViews(1,queuePanel.getChildCount()-1);}
   private void showChosenQueue(){
     clearQueueViews();shownBatch=queueId;
-    for(int i=0;i<chosenFiles.size();i++){Uri u=chosenFiles.get(i);String n=chosenNames.get(u);if(n==null)n=u.getLastPathSegment();updateQueueRow(i,n==null?"File "+(i+1):n,0,-1,0,"Antrean",true);}
+    for(int i=0;i<chosenFiles.size();i++){Uri u=chosenFiles.get(i);String n=chosenNames.get(u);if(n==null)n=u.getLastPathSegment();updateQueueRow(i,n==null?"File "+(i+1):n,0,-1,0,completedRows.contains(i)?"Selesai":queueActions.getOrDefault(i,ResumeEngine.GO)==ResumeEngine.PAUSE?"Dijeda":queueActions.getOrDefault(i,ResumeEngine.GO)==ResumeEngine.REMOVE?"Dibatalkan":"Antrean",true);}
   }
   private void updateQueueRow(int i,String name,long done,long total,double rate,String state,boolean sender){
     if(destroyed)return;
@@ -190,18 +213,18 @@ public class MainActivity extends Activity {
         LinearLayout buttons=row();r.pause=action("Jeda",WHITE,BLUE,42);r.remove=action("Hapus",0xffffe9e9,0xffa62129,42);
         final QueueRow captured=r;
         r.pause.setOnClickListener(v->{long a=queueActions.getOrDefault(i,ResumeEngine.GO);if(a==ResumeEngine.REMOVE||completedRows.contains(i))return;
-          queueActions.put(i,a==ResumeEngine.PAUSE?ResumeEngine.GO:ResumeEngine.PAUSE);
+          queueActions.put(i,a==ResumeEngine.PAUSE?ResumeEngine.GO:ResumeEngine.PAUSE);saveQueue();
           captured.pause.setText(a==ResumeEngine.PAUSE?"Jeda":"Lanjut");
           captured.speed.setText(a==ResumeEngine.PAUSE?(busy.get()?"Lanjut pada giliran berikutnya":"Siap dilanjutkan • tekan Mulai"):(busy.get()?"Menunggu checkpoint untuk jeda":"Dijeda"));
         });
-        r.remove.setOnClickListener(v->{if(completedRows.contains(i))return;new AlertDialog.Builder(this).setTitle("Batalkan pengiriman file?").setMessage("File asli tidak dihapus. Bagian sementara di penerima dibersihkan saat sesi mencapai file ini.").setPositiveButton("Batalkan file",(d,w)->{queueActions.put(i,ResumeEngine.REMOVE);captured.speed.setText("Pembatalan diminta");captured.pause.setEnabled(false);captured.remove.setEnabled(false);}).setNegativeButton("Kembali",null).show();});
+        r.remove.setOnClickListener(v->{if(completedRows.contains(i))return;new AlertDialog.Builder(this).setTitle("Batalkan pengiriman file?").setMessage("File asli tidak dihapus. Bagian sementara di penerima dibersihkan saat sesi mencapai file ini.").setPositiveButton("Batalkan file",(d,w)->{queueActions.put(i,ResumeEngine.REMOVE);saveQueue();captured.speed.setText("Pembatalan diminta");captured.pause.setEnabled(false);captured.remove.setEnabled(false);}).setNegativeButton("Kembali",null).show();});
         weight(buttons,r.pause,0);weight(buttons,r.remove,8);add(card,buttons,8);
       }
       queueRows.put(i,r);
     }
     if(r.pause!=null&&!sender){r.pause.setVisibility(View.GONE);r.remove.setVisibility(View.GONE);}
     r.name.setText(name);if(done>=0)r.done=done;if(total>=0)r.total=total;r.state=state;
-    if(sender&&state.equals("Selesai"))completedRows.add(i);
+    if(sender&&state.equals("Selesai")&&completedRows.add(i))saveQueue();
     long action=sender?queueActions.getOrDefault(i,ResumeEngine.GO):ResumeEngine.GO;
     if(sender&&completedRows.contains(i)&&!state.equals("Selesai")&&done<0)return;
     r.detail.setText(amount(r.done)+" / "+(total<0?"—":amount(total)));
@@ -265,7 +288,7 @@ public class MainActivity extends Activity {
       if(sources==null||names==null||sources.size()!=names.size()||sources.isEmpty()||sources.size()>TransferEngine.MAX_FILES)return;
       chosenFiles.clear();chosenNames.clear();resetQueue();
       for(int j=0;j<sources.size();j++){Uri u=Uri.parse(sources.get(j));if(!"content".equals(u.getScheme())&&!"file".equals(u.getScheme()))continue;chosenFiles.add(u);chosenNames.put(u,names.get(j));}
-      uiMode=TransferEngine.SEND;showChosenQueue();
+      uiMode=TransferEngine.SEND;showChosenQueue();saveQueue();
     }else if(request==100){
       LinkedHashSet<Uri> list=new LinkedHashSet<>();
       if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)list.add(data.getClipData().getItemAt(i).getUri());
@@ -288,7 +311,8 @@ public class MainActivity extends Activity {
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
     touch();final int selected=TransferEngine.negotiate(pipe,isHost,sessionMode);
-    if(selected==TransferEngine.RECEIVE)runOnUiThread(()->{clearQueueViews();completedRows.clear();});
+    if(selected==TransferEngine.RECEIVE)runOnUiThread(()->{clearQueueViews();});
+    else if(selected==TransferEngine.SEND)runOnUiThread(()->{if(queueRows.isEmpty()||queueRows.values().iterator().next().pause==null)showChosenQueue();});
     note("Protocol 3 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
     ResumeEngine.Monitor monitor=new ResumeEngine.Monitor(){
       public long action(int i){return queueActions.getOrDefault(i,ResumeEngine.GO);}
