@@ -9,6 +9,11 @@ import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -30,7 +35,11 @@ public class MainActivity extends Activity {
   private TextView log;
   private ScrollView scroll;
   private Button host,receiver,pickFiles,pickFolder;
-  private Spinner operation;
+  private int uiMode=TransferEngine.SEND;
+  private Button primary,benchmarkButton,toolsButton;
+  private TextView linkTitle,linkDetail,modeTitle,speedLine,amountLine,diagnosticView;
+  private LinearLayout transferCard;
+  private final Runnable linkPoll=new Runnable(){public void run(){if(!destroyed){refreshLink();mainHandler.postDelayed(this,1500);}}};
   private CheckBox turbo;
   private TextView selection,progress;
   private ProgressBar bar;
@@ -56,29 +65,145 @@ public class MainActivity extends Activity {
   };
   @Override public void onCreate(Bundle state){
     super.onCreate(state); usb=(UsbManager)getSystemService(USB_SERVICE);
-    LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,24); root.setBackgroundColor(0xff101722);
-    TextView title=new TextView(this); title.setText("USBData  /  0.2.0"); title.setTextSize(26); title.setTextColor(0xff55e6a0); root.addView(title);
-    TextView info=new TextView(this); info.setText("File transfer over USB • SHA-256\nChoose Send/Receive or matching benchmark on both. Tablet HOST; phone ACCESSORY. Keep screens awake."); info.setTextColor(Color.WHITE); root.addView(info);
-    operation=new Spinner(this);
-    ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Baseline benchmark (8 MiB)","Fast benchmark (~64 MiB)","Send files","Receive files"});
-    operation.setAdapter(choices);root.addView(operation);
-    turbo=new CheckBox(this);turbo.setText("Turbo: async USB queue (HOST only, experimental)");turbo.setTextColor(Color.WHITE);root.addView(turbo);
-    LinearLayout pickRow=new LinearLayout(this);
-    pickFiles=new Button(this);pickFiles.setText("Choose files");pickFiles.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,100);});pickRow.addView(pickFiles,new LinearLayout.LayoutParams(0,-2,1));
-    pickFolder=new Button(this);pickFolder.setText("Choose folder");pickFolder.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);startActivityForResult(i,101);});pickRow.addView(pickFolder,new LinearLayout.LayoutParams(0,-2,1));root.addView(pickRow);
-    selection=new TextView(this);selection.setTextColor(Color.LTGRAY);selection.setText("No files / receive folder selected");root.addView(selection);
-    progress=new TextView(this);progress.setTextColor(Color.WHITE);progress.setText("Ready");root.addView(progress);
-    bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);root.addView(bar);
-    host=new Button(this);host.setText("HOST — Connect / start");root.addView(host);host.setOnClickListener(v->scanHost());
-    receiver=new Button(this);receiver.setText("ACCESSORY — Start");root.addView(receiver);receiver.setOnClickListener(v->scanAccessory());
-    Button cancel=new Button(this);cancel.setText("Cancel / disconnect session");root.addView(cancel);cancel.setOnClickListener(v->stop());
-    Button copy=new Button(this);copy.setText("Copy diagnostic log");root.addView(copy);copy.setOnClickListener(v->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("USBData",log.getText()));Toast.makeText(this,"Copied",Toast.LENGTH_SHORT).show();});
-    scroll=new ScrollView(this);log=new TextView(this);log.setTextColor(0xffd6e4ef);log.setTextIsSelectable(true);scroll.addView(log);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+    buildUi();
+    refreshLink();mainHandler.postDelayed(linkPoll,1500);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     IntentFilter filter=new IntentFilter(PERM);filter.addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED);
     if(Build.VERSION.SDK_INT>=33)registerReceiver(events,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(events,filter);
     note(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE);
     note("Host feature="+getPackageManager().hasSystemFeature("android.hardware.usb.host")+"; accessory feature="+getPackageManager().hasSystemFeature("android.hardware.usb.accessory"));
+  }
+  // UI only: no dependency, animation loop, or change to USB framing.
+  private static final int BLUE=0xff1764ed, DARK=0xff10254b, MUTED=0xff62748d,
+      BG=0xfff1f5fb, WHITE=0xffffffff, GREEN=0xff087f66, PALE=0xffe9f1ff;
+  private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+  private GradientDrawable rounded(int color,int radius){
+    GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;
+  }
+  private GradientDrawable gradient(int from,int to,int radius){
+    GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{from,to});d.setCornerRadius(dp(radius));return d;
+  }
+  private TextView txt(String value,int sp,int color,boolean strong){
+    TextView t=new TextView(this);t.setText(value);t.setTextSize(sp);t.setTextColor(color);
+    if(strong)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return t;
+  }
+  private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+  private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+  private void add(LinearLayout parent,View v,int top){
+    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(top);parent.addView(v,p);
+  }
+  private void weight(LinearLayout parent,View v,int gap){
+    LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=dp(gap);parent.addView(v,p);
+  }
+  private void pad(View v,int p){v.setPadding(dp(p),dp(p),dp(p),dp(p));}
+  private LinearLayout panel(LinearLayout parent,int top){
+    LinearLayout l=column();l.setBackground(rounded(WHITE,22));pad(l,18);add(parent,l,top);return l;
+  }
+  private Button action(String label,int bg,int fg,int minHeight){
+    Button b=new Button(this);b.setText(label);b.setTextSize(15);b.setTextColor(fg);b.setAllCaps(false);
+    b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));b.setMinHeight(dp(minHeight));b.setMinimumHeight(dp(minHeight));b.setPadding(dp(12),dp(10),dp(12),dp(10));
+    b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000),rounded(bg,16),null));
+    b.setStateListAnimator(null);return b;
+  }
+  private void pick(boolean send){
+    if(busy.get())return;
+    Intent i;
+    if(send){i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+    else{i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}
+    startActivityForResult(i,send?100:101);
+  }
+  private void buildUi(){
+    getWindow().setStatusBarColor(0xff1249bf);getWindow().setNavigationBarColor(BG);
+    getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    LinearLayout root=column();root.setBackgroundColor(BG);
+    root.setOnApplyWindowInsetsListener((v,insets)->{
+      if(Build.VERSION.SDK_INT>=30){android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(i.left,i.top,i.right,i.bottom);}
+      else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+      return insets;
+    });
+    ScrollView page=new ScrollView(this);page.setFillViewport(true);page.setClipToPadding(false);page.setVerticalScrollBarEnabled(false);
+    root.addView(page,new LinearLayout.LayoutParams(-1,-1));
+    LinearLayout content=column();page.addView(content,new ScrollView.LayoutParams(-1,-2));
+    LinearLayout hero=column();hero.setBackground(gradient(0xff1249bf,0xff2688ff,0));hero.setPadding(dp(22),dp(22),dp(22),dp(26));add(content,hero,0);
+    LinearLayout top=row();
+    LinearLayout brand=column();add(brand,txt("USBData",29,WHITE,true),0);add(brand,txt("Berbagi file lewat kabel",13,0xffd6e7ff,false),3);
+    top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+    toolsButton=action("⚙",0xff3579e9,WHITE,48);toolsButton.setContentDescription("Pengaturan dan diagnostik");toolsButton.setOnClickListener(v->showTools());top.addView(toolsButton,new LinearLayout.LayoutParams(dp(48),dp(48)));add(hero,top,0);
+    LinearLayout connection=column();connection.setBackground(rounded(0xff0d45b5,18));pad(connection,16);
+    linkTitle=txt("Mencari perangkat",17,WHITE,true);linkDetail=txt("Sambungkan kabel USB ke perangkat lain.",12,0xffd6e7ff,false);add(connection,linkTitle,0);add(connection,linkDetail,6);add(hero,connection,20);
+    LinearLayout body=column();body.setPadding(dp(16),dp(16),dp(16),dp(20));add(content,body,0);
+    add(body,txt("Bagikan sekarang",19,DARK,true),0);
+    LinearLayout actions=row();
+    pickFiles=action("↑\nKirim",BLUE,WHITE,108);pickFiles.setTextSize(23);pickFiles.setContentDescription("Kirim file, buka pemilih file");pickFiles.setOnClickListener(v->pick(true));weight(actions,pickFiles,0);
+    pickFolder=action("↓\nTerima",GREEN,WHITE,108);pickFolder.setTextSize(23);pickFolder.setContentDescription("Terima file, pilih folder tujuan");pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(body,actions,12);
+    LinearLayout setup=panel(body,14);
+    modeTitle=txt("Kirim file",19,DARK,true);add(setup,modeTitle,0);
+    selection=txt("Pilih satu atau beberapa file untuk dikirim.",14,MUTED,false);add(setup,selection,8);
+    primary=action("Hubungkan & mulai",BLUE,WHITE,52);primary.setOnClickListener(v->autoStart());add(setup,primary,14);
+    LinearLayout roles=row();
+    host=action("HOST",PALE,BLUE,42);host.setOnClickListener(v->scanHost());weight(roles,host,0);
+    receiver=action("ACCESSORY",PALE,BLUE,42);receiver.setOnClickListener(v->scanAccessory());weight(roles,receiver,8);
+    add(setup,roles,8);add(setup,txt("Pilih peran manual jika koneksi otomatis belum terdeteksi.",11,MUTED,false),8);
+    transferCard=panel(body,14);add(transferCard,txt("Transfer",18,DARK,true),0);
+    progress=txt("Siap",14,MUTED,false);progress.setMaxLines(3);progress.setEllipsize(TextUtils.TruncateAt.END);add(transferCard,progress,8);
+    speedLine=txt("— MB/s",30,BLUE,true);add(transferCard,speedLine,10);
+    bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgressTintList(ColorStateList.valueOf(BLUE));bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xffdce7f7));add(transferCard,bar,10);
+    amountLine=txt("Belum ada transfer",12,MUTED,false);add(transferCard,amountLine,6);
+    Button cancel=action("Batalkan sesi",0xffffe9e9,0xffa62129,44);cancel.setOnClickListener(v->stop());add(transferCard,cancel,12);
+    LinearLayout extras=panel(body,14);add(extras,txt("Performa",18,DARK,true),0);
+    turbo=new CheckBox(this);turbo.setText("Turbo USB (HOST)");turbo.setTextColor(DARK);turbo.setTextSize(15);turbo.setButtonTintList(ColorStateList.valueOf(BLUE));add(extras,turbo,5);
+    add(extras,txt("Antrean asinkron eksperimental. Matikan jika transfer gagal.",12,MUTED,false),0);
+    benchmarkButton=action("Uji kecepatan  ›",PALE,BLUE,46);benchmarkButton.setOnClickListener(v->showBenchmark());add(extras,benchmarkButton,12);
+    Button diagnostics=action("Aktivitas & log  ›",PALE,BLUE,46);diagnostics.setOnClickListener(v->showLogs());add(extras,diagnostics,8);
+    TextView foot=txt("USBData 0.2.1   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
+    log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();
+    updateSelection();
+  }
+  private void updateSelection(){
+    if(uiMode==TransferEngine.SEND){modeTitle.setText("Kirim file");selection.setText(chosenFiles.isEmpty()?"Pilih file untuk dikirim.":chosenFiles.size()+" file dipilih • siap dikirim");}
+    else if(uiMode==TransferEngine.RECEIVE){modeTitle.setText("Terima file");selection.setText(folder==null?"Pilih folder penyimpanan.":"Folder tujuan dipilih • siap menerima");}
+    else{modeTitle.setText(uiMode==TransferEngine.FAST?"Fast benchmark":"Baseline benchmark");selection.setText("Pilih jenis benchmark yang sama di kedua perangkat.");}
+    primary.setText(uiMode==TransferEngine.SEND?"Mulai kirim":uiMode==TransferEngine.RECEIVE?"Siap menerima":"Mulai benchmark");
+  }
+  private boolean ownAccessory(){
+    UsbAccessory[] list=usb.getAccessoryList();if(list!=null)for(UsbAccessory p:list)if("USBData".equals(p.getManufacturer())&&"PhoneBridge".equals(p.getModel()))return true;return false;
+  }
+  private int hostCandidates(){int n=0;for(UsbDevice d:usb.getDeviceList().values())if(aoa(d)||phoneCandidate(d))n++;return n;}
+  private void refreshLink(){
+    try{
+      if(ownAccessory()){linkTitle.setText("● USB accessory tersedia");linkDetail.setText("Peran ACCESSORY • USBData PhoneBridge");}
+      else{int n=hostCandidates();linkTitle.setText(n==1?"● Perangkat USB ditemukan":n>1?"Beberapa perangkat USB ditemukan":"○ Belum ada pasangan USBData");
+        linkDetail.setText(n==1?"Peran HOST • siap negosiasi":n>1?"Sambungkan hanya satu HP target.":"Sambungkan kabel; pada HOST mulai handshake.");}
+    }catch(Exception e){linkTitle.setText("Status USB tidak tersedia");linkDetail.setText("Gunakan tombol peran manual.");}
+  }
+  private void autoStart(){
+    if(busy.get())return;
+    if(uiMode==TransferEngine.SEND&&chosenFiles.isEmpty()){pick(true);return;}
+    if(uiMode==TransferEngine.RECEIVE&&folder==null){pick(false);return;}
+    if(ownAccessory()){scanAccessory();return;}
+    if(hostCandidates()==1){scanHost();return;}
+    new AlertDialog.Builder(this).setTitle("Pilih peran USB").setMessage("Belum ada satu pasangan terdeteksi. HOST memulai handshake; ACCESSORY menunggu setelah handshake.")
+      .setPositiveButton("HOST",(d,w)->scanHost()).setNegativeButton("ACCESSORY",(d,w)->scanAccessory()).setNeutralButton("Batal",null).show();
+  }
+  private void showBenchmark(){
+    if(busy.get())return;
+    new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();}).setNegativeButton("Batal",null).show();
+  }
+  private void showTools(){
+    new AlertDialog.Builder(this).setTitle("USBData 0.2.1").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima dan folder pada penerima.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nUntuk konfigurasi Goobox: tablet HOST, HP ACCESSORY. Arah kirim tidak bergantung pada peran USB.").setPositiveButton("OK",null).show();
+    }).setNegativeButton("Tutup",null).show();
+  }
+  private void showLogs(){
+    ScrollView sc=new ScrollView(this);TextView t=txt(log.getText().toString(),12,DARK,false);pad(t,14);t.setTextIsSelectable(true);t.setTypeface(Typeface.MONOSPACE);sc.addView(t);diagnosticView=t;
+    AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Aktivitas & diagnostik").setView(sc)
+      .setPositiveButton("Salin log",(d,w)->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("USBData",log.getText()));Toast.makeText(this,"Log disalin",Toast.LENGTH_SHORT).show();})
+      .setNegativeButton("Tutup",null).create();dialog.setOnDismissListener(d->diagnosticView=null);dialog.show();
+  }
+  private String amount(long n){
+    if(n>=1000000000L)return String.format(Locale.US,"%.2f GB",n/1e9);
+    if(n>=1000000L)return String.format(Locale.US,"%.2f MB",n/1e6);
+    return n+" B";
   }
   @Override protected void onActivityResult(int request,int result,Intent data){
     super.onActivityResult(request,result,data);
@@ -88,19 +213,19 @@ public class MainActivity extends Activity {
       if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)list.add(data.getClipData().getItemAt(i).getUri());
       else if(data.getData()!=null)list.add(data.getData());
       if(list.size()>TransferEngine.MAX_FILES){note("Select at most 100 files");return;}
-      chosenFiles.clear();chosenFiles.addAll(list);operation.setSelection(TransferEngine.SEND);
-    }else if(request==101&&data.getData()!=null){folder=data.getData();operation.setSelection(TransferEngine.RECEIVE);}
-    selection.setText(chosenFiles.size()+" file(s) selected; receive folder "+(folder==null?"not selected":"selected"));
+      chosenFiles.clear();chosenFiles.addAll(list);uiMode=TransferEngine.SEND;
+    }else if(request==101&&data.getData()!=null){folder=data.getData();uiMode=TransferEngine.RECEIVE;}
+    updateSelection();
   }
   private boolean prepare(){
-    sessionMode=operation.getSelectedItemPosition();sessionTurbo=turbo.isChecked()&&sessionMode!=TransferEngine.BASELINE;
+    sessionMode=uiMode;sessionTurbo=turbo.isChecked()&&sessionMode!=TransferEngine.BASELINE;
     sessionFiles=new ArrayList<>(chosenFiles);sessionFolder=folder;
     if(sessionMode==TransferEngine.SEND&&sessionFiles.isEmpty()){note("Select files first");return false;}
     if(sessionMode==TransferEngine.RECEIVE&&sessionFolder==null){note("Select a receive folder first");return false;}
     return true;
   }
   private void controls(boolean enabled){
-    host.setEnabled(enabled);receiver.setEnabled(enabled);operation.setEnabled(enabled);turbo.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);
+    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);turbo.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);
   }
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
@@ -112,7 +237,7 @@ public class MainActivity extends Activity {
       public void progress(String name,long done,long total,long start){
         double sec=Math.max(.001,(System.nanoTime()-start)/1e9),rate=done/1e6/sec;
         double eta=rate>0?(total-done)/1e6/rate:0;
-        runOnUiThread(()->{bar.setProgress(total==0?1000:(int)(done*1000.0/total));progress.setText(String.format(Locale.US,"%s  %.1f%%  %.2f MB/s  ETA %.0fs",name,total==0?100:done*100.0/total,rate,eta));});
+        runOnUiThread(()->{bar.setProgress(total==0?1000:(int)(done*1000.0/total));progress.setText(name+"  •  "+String.format(Locale.US,"%.1f%%",total==0?100:done*100.0/total));speedLine.setText(String.format(Locale.US,"%.2f MB/s",rate));amountLine.setText(amount(done)+" / "+amount(total)+"  •  ETA "+Math.round(eta)+" dtk");});
       }
     };
     if(selected==TransferEngine.BASELINE)benchmark(isHost,pipe);
@@ -153,12 +278,21 @@ public class MainActivity extends Activity {
       }catch(Exception e){try{DocumentsContract.deleteDocument(getContentResolver(),doc);}catch(Exception ignored){}throw new IOException("Destination open failed",e);}
     }
   }
-  private void note(String s){runOnUiThread(()->{log.append(s+"\n");scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));});}
+  private void note(String s){runOnUiThread(()->{
+    log.append(s+"\n");if(log.length()>160000)log.setText(log.getText().subSequence(log.length()-120000,log.length()));
+    if(diagnosticView!=null)diagnosticView.setText(log.getText());
+    if(s.startsWith("AOA START result="))progress.setText("Handshake berhasil. Mulai ACCESSORY, lalu HOST lagi.");
+    else if(s.startsWith("Accessory ready"))progress.setText("Menunggu HOST memulai sesi");
+    else if(s.startsWith("Protocol 3 negotiation OK"))progress.setText("Terhubung • sesi berlangsung");
+    else if(s.startsWith("PASS:")){progress.setText("Selesai • SHA-256 terverifikasi");bar.setProgress(1000);if(sessionMode==TransferEngine.BASELINE)amountLine.setText("Benchmark dua arah selesai");}
+    else if(s.startsWith("ERROR:")||s.startsWith("Cancelled:")||s.startsWith("Cancel requested"))progress.setText(s.startsWith("ERROR:")?"Transfer gagal • buka log":"Sesi dibatalkan");
+    else if(s.startsWith("No host-visible")||s.startsWith("No unique AOA")||s.startsWith("Expected exactly one")||s.startsWith("USB permission callback"))progress.setText(s);
+  });}
   private PendingIntent permission(){return PendingIntent.getBroadcast(this,0,new Intent(PERM).setPackage(getPackageName()),(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));}
   private void stop(){cancelled=true;Closeable c=active;if(c!=null)new Thread(()->{try{c.close();}catch(Exception ignored){}}).start();note("Cancel requested");}
   private void start(String name,Task t){
     if(!busy.compareAndSet(false,true)){note("Session already active");return;}cancelled=false;mode=name;touch();
-    runOnUiThread(()->{controls(false);bar.setProgress(0);progress.setText("Connecting");});
+    runOnUiThread(()->{controls(false);bar.setProgress(0);progress.setText("Menghubungkan…");speedLine.setText("— MB/s");amountLine.setText("Menyiapkan sesi");});
     worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reset both sessions: unplug cable, reconnect, repeat handshake before retry.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{if(!destroyed)controls(true);});}});
   }
   interface Task {void run() throws Exception;}
@@ -337,5 +471,5 @@ public class MainActivity extends Activity {
     }
     note("PASS: bidirectional "+(BLOCK*COUNT)+" bytes per direction; deterministic payload and receiver SHA-256 ACK. Not a file-transfer test.");
   }
-  @Override protected void onDestroy(){destroyed=true;stop();unregisterReceiver(events);worker.shutdownNow();super.onDestroy();}
+  @Override protected void onDestroy(){destroyed=true;mainHandler.removeCallbacks(linkPoll);stop();unregisterReceiver(events);worker.shutdownNow();super.onDestroy();}
 }

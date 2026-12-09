@@ -7,3 +7,6 @@ Stable path preserves 16383-byte frames and buffered accessory reads. Turbo (hos
 CI runs pure-Java stream regression tests and Android build. Hardware USB is not simulated by these tests.
 
 CI artifact: USBData-v0.2.0 (APK and checksum).
+
+## V0.2.1 — UI refresh
+Original USBData blue/white UI inspired by the Send/Receive-first pattern of SHAREit. Native Android widgets; no third-party dependencies or ads. Home, live local USB detection, file/folder picker, automatic role suggestion with manual HOST/ACCESSORY override, progress card, benchmark chooser and diagnostics dialog. USB transport methods and TransferEngine.java retained; protocol 3 unchanged. UI status is detection, not proof of completed handshake. No new speed claims. System SAF picker retained; no custom media browser, transfer history database, wireless features or background service. Screen layout and runtime require device testing.
