@@ -30,7 +30,7 @@ final class LocalDiscovery implements AutoCloseable {
  void advertise(String name,int port){
   if(closed||nsd==null)return;acquire();
   NsdServiceInfo info=new NsdServiceInfo();info.setServiceName("ShareC-"+UUID.randomUUID().toString().substring(0,8));info.setServiceType(TYPE);info.setPort(port);
-  info.setAttribute("name",clean(name).getBytes(java.nio.charset.StandardCharsets.UTF_8));info.setAttribute("v","1");
+  info.setAttribute("name",clean(name));info.setAttribute("v","1");
   registration=new NsdManager.RegistrationListener(){
    public void onServiceRegistered(NsdServiceInfo i){main.post(()->{if(!closed)listener.status("Terlihat oleh perangkat ShareC di jaringan lokal");else try{nsd.unregisterService(this);}catch(Exception ignored){}});}
    public void onRegistrationFailed(NsdServiceInfo i,int code){main.post(()->{if(!closed)listener.status("Iklan layanan gagal ("+code+"). Gunakan koneksi cadangan.");});}
