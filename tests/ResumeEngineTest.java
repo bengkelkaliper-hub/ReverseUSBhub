@@ -28,6 +28,7 @@ class ResumeEngineTest{
    final ByteArrayOutputStream out=new ByteArrayOutputStream();
    public OutputStream stream(){return out;}public void close(){}
    public void commit(){published.put(n,out.toByteArray());commits.merge(n,1,Integer::sum);}
+   public String locator(){return "content://test.received/"+n;}
    public void abort(){}
   };}
  };
@@ -67,6 +68,7 @@ class ResumeEngineTest{
   check(Arrays.equals(DATA[1],published.get("f1.bin")),"resumed data");
   Observer three=new Observer(3);run(root,three,false,false);
   check(commits.get("f2.bin")==1&&Arrays.equals(DATA[2],published.get("f2.bin")),"resume paused third");
+  check(new ResumeEngine.Entry(root,ID,1,"f1.bin",DATA[1].length).locator.equals("content://test.received/f1.bin"),"published locator retained in receipt");
   Observer four=new Observer(4);four.remove=true;check(run(root,four,false,false)==0,"completed files no payload");
   check(commits.values().stream().allMatch(x->x==1),"no duplicate publication");
   // Fresh root verifies removal of a not-yet-transferred file.
