@@ -6,6 +6,9 @@ import android.content.*;
 import android.hardware.usb.*;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.webkit.MimeTypeMap;
+import android.content.pm.PackageManager;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -40,7 +43,10 @@ public class MainActivity extends Activity {
   private TextView linkTitle,linkDetail,modeTitle,speedLine,amountLine,diagnosticView;
   private LinearLayout transferCard;
   private final Runnable linkPoll=new Runnable(){public void run(){if(!destroyed){refreshLink();mainHandler.postDelayed(this,1500);}}};
-  private CheckBox turbo;
+  private Spinner performance;
+  private int sessionPerformance;
+  private int adaptiveDepth=4, tuneWindows=0, bestDepth=4;
+  private double bestRate=0, trialRate=0;
   private TextView selection,progress;
   private ProgressBar bar;
   private final ArrayList<Uri> chosenFiles=new ArrayList<>();
@@ -109,10 +115,8 @@ public class MainActivity extends Activity {
   }
   private void pick(boolean send){
     if(busy.get())return;
-    Intent i;
     if(send){startActivityForResult(new Intent(this,PickerActivity.class),102);return;}
-    else{i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}
-    startActivityForResult(i,send?100:101);
+    uiMode=TransferEngine.RECEIVE;updateSelection();
   }
   private void buildUi(){
     getWindow().setStatusBarColor(0xff1249bf);getWindow().setNavigationBarColor(BG);
@@ -128,8 +132,8 @@ public class MainActivity extends Activity {
     LinearLayout content=column();page.addView(content,new ScrollView.LayoutParams(-1,-2));
     LinearLayout hero=column();hero.setBackground(gradient(0xff1249bf,0xff2688ff,0));hero.setPadding(dp(22),dp(22),dp(22),dp(26));add(content,hero,0);
     LinearLayout top=row();
-    LinearLayout brand=column();add(brand,txt("USBData",29,WHITE,true),0);add(brand,txt("Berbagi file lewat kabel",13,0xffd6e7ff,false),3);
-    top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+    LinearLayout brand=column();add(brand,txt("ShareC",29,WHITE,true),0);add(brand,txt("Berbagi file lewat kabel",13,0xffd6e7ff,false),3);
+    ImageView brandIcon=new ImageView(this);brandIcon.setImageResource(R.drawable.sharec_icon);top.addView(brandIcon,new LinearLayout.LayoutParams(dp(48),dp(48)));brand.setPadding(dp(12),0,0,0);top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
     toolsButton=action("⚙",0xff3579e9,WHITE,48);toolsButton.setContentDescription("Pengaturan dan diagnostik");toolsButton.setOnClickListener(v->showTools());top.addView(toolsButton,new LinearLayout.LayoutParams(dp(48),dp(48)));add(hero,top,0);
     LinearLayout connection=column();connection.setBackground(rounded(0xff0d45b5,18));pad(connection,16);
     linkTitle=txt("Mencari perangkat",17,WHITE,true);linkDetail=txt("Sambungkan kabel USB ke perangkat lain.",12,0xffd6e7ff,false);add(connection,linkTitle,0);add(connection,linkDetail,6);add(hero,connection,20);
@@ -137,7 +141,7 @@ public class MainActivity extends Activity {
     add(body,txt("Bagikan sekarang",19,DARK,true),0);
     LinearLayout actions=row();
     pickFiles=action("↑\nKirim",BLUE,WHITE,108);pickFiles.setTextSize(23);pickFiles.setContentDescription("Kirim file, buka pemilih file");pickFiles.setOnClickListener(v->pick(true));weight(actions,pickFiles,0);
-    pickFolder=action("↓\nTerima",GREEN,WHITE,108);pickFolder.setTextSize(23);pickFolder.setContentDescription("Terima file, pilih folder tujuan");pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(body,actions,12);
+    pickFolder=action("↓\nTerima",GREEN,WHITE,108);pickFolder.setTextSize(23);pickFolder.setContentDescription("Terima file ke Download/ShareC");pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(body,actions,12);
     LinearLayout setup=panel(body,14);
     modeTitle=txt("Kirim file",19,DARK,true);add(setup,modeTitle,0);
     selection=txt("Pilih satu atau beberapa file untuk dikirim.",14,MUTED,false);add(setup,selection,8);
@@ -153,17 +157,17 @@ public class MainActivity extends Activity {
     amountLine=txt("Belum ada transfer",12,MUTED,false);add(transferCard,amountLine,6);
     Button cancel=action("Batalkan sesi",0xffffe9e9,0xffa62129,44);cancel.setOnClickListener(v->stop());add(transferCard,cancel,12);
     LinearLayout extras=panel(body,14);add(extras,txt("Performa",18,DARK,true),0);
-    turbo=new CheckBox(this);turbo.setText("Turbo USB (HOST)");turbo.setTextColor(DARK);turbo.setTextSize(15);turbo.setButtonTintList(ColorStateList.valueOf(BLUE));add(extras,turbo,5);
-    add(extras,txt("Antrean asinkron eksperimental. Matikan jika transfer gagal.",12,MUTED,false),0);
+    performance=new Spinner(this);ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Stable • kompatibilitas","Turbo • antrean 4","HyperTurbo • adaptif 4/8/16"});modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);performance.setAdapter(modes);add(extras,performance,8);
+    add(extras,txt("Turbo/HyperTurbo eksperimental pada HOST. Gunakan Stable jika gagal.",12,MUTED,false),4);
     benchmarkButton=action("Uji kecepatan  ›",PALE,BLUE,46);benchmarkButton.setOnClickListener(v->showBenchmark());add(extras,benchmarkButton,12);
     Button diagnostics=action("Aktivitas & log  ›",PALE,BLUE,46);diagnostics.setOnClickListener(v->showLogs());add(extras,diagnostics,8);
-    TextView foot=txt("USBData 0.2.2   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
+    TextView foot=txt("ShareC 0.3.0   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
     log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();
     updateSelection();
   }
   private void updateSelection(){
     if(uiMode==TransferEngine.SEND){modeTitle.setText("Kirim file");selection.setText(chosenFiles.isEmpty()?"Pilih file untuk dikirim.":chosenFiles.size()+" file dipilih • siap dikirim");}
-    else if(uiMode==TransferEngine.RECEIVE){modeTitle.setText("Terima file");selection.setText(folder==null?"Pilih folder penyimpanan.":"Folder tujuan dipilih • siap menerima");}
+    else if(uiMode==TransferEngine.RECEIVE){modeTitle.setText("Terima file");selection.setText("Otomatis disimpan ke Download/ShareC");}
     else{modeTitle.setText(uiMode==TransferEngine.FAST?"Fast benchmark":"Baseline benchmark");selection.setText("Pilih jenis benchmark yang sama di kedua perangkat.");}
     primary.setText(uiMode==TransferEngine.SEND?"Mulai kirim":uiMode==TransferEngine.RECEIVE?"Siap menerima":"Mulai benchmark");
   }
@@ -181,7 +185,6 @@ public class MainActivity extends Activity {
   private void autoStart(){
     if(busy.get())return;
     if(uiMode==TransferEngine.SEND&&chosenFiles.isEmpty()){pick(true);return;}
-    if(uiMode==TransferEngine.RECEIVE&&folder==null){pick(false);return;}
     if(ownAccessory()){scanAccessory();return;}
     if(hostCandidates()==1){scanHost();return;}
     new AlertDialog.Builder(this).setTitle("Pilih peran USB").setMessage("Belum ada satu pasangan terdeteksi. HOST memulai handshake; ACCESSORY menunggu setelah handshake.")
@@ -193,13 +196,13 @@ public class MainActivity extends Activity {
   }
   private void showTools(){
     new AlertDialog.Builder(this).setTitle("USBData 0.2.2").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
-      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima dan folder pada penerima.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nUntuk konfigurasi Goobox: tablet HOST, HP ACCESSORY. Arah kirim tidak bergantung pada peran USB.").setPositiveButton("OK",null).show();
+      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nUntuk konfigurasi Goobox: tablet HOST, HP ACCESSORY. Arah kirim tidak bergantung pada peran USB.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
   private void showLogs(){
     ScrollView sc=new ScrollView(this);TextView t=txt(log.getText().toString(),12,DARK,false);pad(t,14);t.setTextIsSelectable(true);t.setTypeface(Typeface.MONOSPACE);sc.addView(t);diagnosticView=t;
     AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Aktivitas & diagnostik").setView(sc)
-      .setPositiveButton("Salin log",(d,w)->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("USBData",log.getText()));Toast.makeText(this,"Log disalin",Toast.LENGTH_SHORT).show();})
+      .setPositiveButton("Salin log",(d,w)->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("ShareC",log.getText()));Toast.makeText(this,"Log disalin",Toast.LENGTH_SHORT).show();})
       .setNegativeButton("Tutup",null).create();dialog.setOnDismissListener(d->diagnosticView=null);dialog.show();
   }
   private String amount(long n){
@@ -226,14 +229,14 @@ public class MainActivity extends Activity {
     updateSelection();
   }
   private boolean prepare(){
-    sessionMode=uiMode;sessionTurbo=turbo.isChecked()&&sessionMode!=TransferEngine.BASELINE;
+    sessionMode=uiMode;sessionPerformance=sessionMode==TransferEngine.BASELINE?0:performance.getSelectedItemPosition();sessionTurbo=sessionPerformance>0;adaptiveDepth=4;tuneWindows=0;bestDepth=4;bestRate=0;trialRate=0;
     sessionFiles=new ArrayList<>(chosenFiles);sessionNames=new HashMap<>(chosenNames);sessionFolder=folder;
     if(sessionMode==TransferEngine.SEND&&sessionFiles.isEmpty()){note("Select files first");return false;}
-    if(sessionMode==TransferEngine.RECEIVE&&sessionFolder==null){note("Select a receive folder first");return false;}
+    if(sessionMode==TransferEngine.RECEIVE&&Build.VERSION.SDK_INT<29&&checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},103);note("Grant storage permission then tap start again");return false;}
     return true;
   }
   private void controls(boolean enabled){
-    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);turbo.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);
+    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);performance.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);
   }
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
@@ -269,26 +272,56 @@ public class MainActivity extends Activity {
       return new TransferEngine.Source(){public String name(){return fileName;}public long length(){return length;}public InputStream stream(){return in;}public void close()throws IOException{in.close();}};
     }
     public TransferEngine.Target create(String name,long size)throws IOException{
-      Uri parent=DocumentsContract.buildDocumentUriUsingTree(sessionFolder,DocumentsContract.getTreeDocumentId(sessionFolder));
-      Uri doc=DocumentsContract.createDocument(getContentResolver(),parent,"application/octet-stream",name+".usbdata-part-"+UUID.randomUUID().toString().substring(0,8));
-      if(doc==null)throw new IOException("Cannot create destination");
+      TransferEngine.safeName(name);
+      if(Build.VERSION.SDK_INT<29)return legacyTarget(name,size);
+      ContentValues values=new ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME,name);
+      String ext=MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name));String mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
+      values.put(MediaStore.MediaColumns.MIME_TYPE,mime==null?"application/octet-stream":mime);
+      values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ShareC/");
+      values.put(MediaStore.MediaColumns.IS_PENDING,1);
+      Uri doc=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+      if(doc==null)throw new IOException("Cannot create Download/ShareC file");
       try{
         OutputStream raw=getContentResolver().openOutputStream(doc,"w");if(raw==null)throw new IOException("Cannot open destination");
         OutputStream out=new BufferedOutputStream(raw,256*1024);
         return new TransferEngine.Target(){
-          private boolean closed=false;
+          private boolean closed;
           public OutputStream stream(){return out;}
           public void close()throws IOException{if(!closed){closed=true;out.close();}}
           public void commit()throws IOException{
-            Uri renamed=DocumentsContract.renameDocument(getContentResolver(),doc,name);
-            if(renamed==null)throw new IOException("Folder provider cannot rename temporary file");
-            note("Saved in selected folder: "+renamed.getLastPathSegment());
+            ContentValues publish=new ContentValues();publish.put(MediaStore.MediaColumns.IS_PENDING,0);
+            if(getContentResolver().update(doc,publish,null,null)!=1)throw new IOException("Cannot publish verified file");
+            note("Saved: Download/ShareC/"+name+" (system may rename duplicates)");
           }
-          public void abort(){try{close();}catch(Exception ignored){}try{if(!DocumentsContract.deleteDocument(getContentResolver(),doc))note("Cleanup failed: remove .usbdata-part manually");}catch(Exception e){note("Cleanup failed: remove .usbdata-part manually");}}
+          public void abort(){try{close();}catch(Exception ignored){}try{getContentResolver().delete(doc,null,null);}catch(Exception e){note("Pending file cleanup failed");}}
         };
-      }catch(Exception e){try{DocumentsContract.deleteDocument(getContentResolver(),doc);}catch(Exception ignored){}throw new IOException("Destination open failed",e);}
+      }catch(Exception e){try{getContentResolver().delete(doc,null,null);}catch(Exception ignored){}throw new IOException("Destination open failed",e);}
+    }
+    private TransferEngine.Target legacyTarget(String name,long size)throws IOException{
+      File dir=new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"ShareC");
+      if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create ShareC directory");
+      if(dir.getUsableSpace()<size)throw new IOException("Insufficient storage");
+      File tmp=File.createTempFile("sharec-",".part",dir);
+      final OutputStream out;
+      try{out=new BufferedOutputStream(new FileOutputStream(tmp),256*1024);}catch(IOException e){tmp.delete();throw e;}
+      return new TransferEngine.Target(){
+        private boolean closed;
+        public OutputStream stream(){return out;}
+        public void close()throws IOException{if(!closed){closed=true;out.close();}}
+        public void commit()throws IOException{
+          for(int i=0;i<10000;i++){
+            File dest=new File(dir,i==0?name:i+"-"+name);
+            try{java.nio.file.Files.move(tmp.toPath(),dest.toPath());note("Saved: "+dest.getAbsolutePath());return;}
+            catch(java.nio.file.FileAlreadyExistsException exists){}
+          }
+          throw new IOException("Too many duplicate names");
+        }
+        public void abort(){try{close();}catch(Exception ignored){}if(!tmp.delete())note("Partial file cleanup failed");}
+      };
     }
   }
+
   private void note(String s){runOnUiThread(()->{
     log.append(s+"\n");if(log.length()>160000)log.setText(log.getText().subSequence(log.length()-120000,log.length()));
     if(diagnosticView!=null)diagnosticView.setText(log.getText());
@@ -359,6 +392,7 @@ public class MainActivity extends Activity {
       try{runProtocol(true,new TransferEngine.Wire(){
         public void send(byte[] b)throws IOException{bulk(conn,fo,b);}
         public void recv(byte[] b)throws IOException{bulk(conn,fi,b);}
+        public int window(){return sessionPerformance==2?32:4;}
         public void batch(byte[][] b,int count,boolean tx)throws IOException{
           if(!sessionTurbo){TransferEngine.Wire.super.batch(b,count,tx);return;}
           asyncBatch(conn,tx?fo:fi,b,count,tx);
@@ -384,36 +418,43 @@ public class MainActivity extends Activity {
       offset+=n;touch();
     }
   }
+  private void queueSlot(int slot,int frame,byte[][] data,boolean tx)throws IOException{
+    if(cancelled)throw new IOException("Cancelled");
+    ByteBuffer b=asyncBuffers[slot];b.clear();if(tx){b.put(data[frame]);b.flip();}
+    if(!asyncPool[slot].queue(b))throw new IOException("USB queue failed");
+  }
   private void asyncBatch(UsbDeviceConnection conn,UsbEndpoint ep,byte[][] data,int count,boolean tx)throws IOException{
-    // Direct buffers and requests are reused for the whole session via a lazily created pool.
-    if(asyncPool==null||asyncEndpoint!=ep){
-      closePool();asyncEndpoint=ep;asyncPool=new UsbRequest[TransferEngine.DEPTH];asyncBuffers=new ByteBuffer[TransferEngine.DEPTH];
-      for(int i=0;i<asyncPool.length;i++){
-        asyncPool[i]=new UsbRequest();if(!asyncPool[i].initialize(conn,ep))throw new IOException("Turbo initialize failed");
-        asyncBuffers[i]=ByteBuffer.allocateDirect(TransferEngine.FRAME);
-      }
+    int depth=sessionPerformance==1?4:adaptiveDepth;
+    if(asyncPool==null||asyncEndpoint!=ep||asyncPool.length!=depth){
+      boolean newDirection=asyncEndpoint!=ep;
+      closePool();
+      if(newDirection&&sessionPerformance==2){adaptiveDepth=4;tuneWindows=0;bestDepth=4;bestRate=0;trialRate=0;depth=4;}
+      asyncEndpoint=ep;asyncPool=new UsbRequest[depth];asyncBuffers=new ByteBuffer[depth];
+      for(int i=0;i<depth;i++){asyncPool[i]=new UsbRequest();if(!asyncPool[i].initialize(conn,ep))throw new IOException("USB queue initialize failed");asyncBuffers[i]=ByteBuffer.allocateDirect(TransferEngine.FRAME);}
     }
-    boolean[] completed=new boolean[count];
+    int[] frames=new int[depth];Arrays.fill(frames,-1);int submitted=0,finished=0;
+    long start=System.nanoTime();
     try{
-      for(int i=0;i<count;i++){
+      for(int slot=0;slot<depth&&submitted<count;slot++){frames[slot]=submitted;queueSlot(slot,submitted++,data,tx);}
+      while(finished<count){
         if(cancelled)throw new IOException("Cancelled");
-        ByteBuffer b=asyncBuffers[i];b.clear();if(tx){b.put(data[i]);b.flip();}
-        if(!asyncPool[i].queue(b))throw new IOException("Turbo queue failed");
+        UsbRequest r=conn.requestWait(15000);int slot=-1;
+        for(int j=0;j<depth;j++)if(asyncPool[j]==r){slot=j;break;}
+        if(slot<0||frames[slot]<0)throw new IOException("Unexpected USB completion");
+        ByteBuffer b=asyncBuffers[slot];if(b.position()!=TransferEngine.FRAME)throw new IOException("Short/zero USB completion "+b.position()+"; reset and use Stable");
+        if(!tx){b.flip();b.get(data[frames[slot]]);}finished++;touch();frames[slot]=-1;
+        if(submitted<count){frames[slot]=submitted;queueSlot(slot,submitted++,data,tx);}
       }
-      long deadline=SystemClock.elapsedRealtime()+15000;
-      for(int i=0;i<count;i++){
-        long timeout=deadline-SystemClock.elapsedRealtime();if(timeout<=0)throw new IOException("Turbo deadline");
-        UsbRequest r=conn.requestWait(timeout);int slot=-1;
-        for(int j=0;j<count;j++)if(asyncPool[j]==r){slot=j;break;}
-        if(slot<0||completed[slot])throw new IOException("Unexpected Turbo completion");
-        ByteBuffer b=asyncBuffers[slot];
-        if(b.position()!=TransferEngine.FRAME)throw new IOException("Turbo short/zero completion: "+b.position()+"; reset session and use Stable");
-        completed[slot]=true;if(!tx){b.flip();b.get(data[slot]);}touch();
+      if(sessionPerformance==2&&count>=32&&tuneWindows<12){
+        double rate=count*(double)TransferEngine.FRAME/Math.max(1,System.nanoTime()-start)*1000;
+        trialRate+=rate;tuneWindows++;
+        if(tuneWindows%4==0){double avg=trialRate/4;note(String.format(Locale.US,"HyperTurbo depth=%d USB-window %.2f MB/s",depth,avg));
+          if(avg>bestRate){bestRate=avg;bestDepth=depth;}trialRate=0;
+          adaptiveDepth=tuneWindows==4?8:tuneWindows==8?16:bestDepth;
+          if(tuneWindows==12)note("HyperTurbo selected depth="+bestDepth+" for "+(tx?"TX":"RX"));
+        }
       }
-    }catch(Exception e){
-      for(UsbRequest r:asyncPool)if(r!=null)try{r.cancel();}catch(Exception ignored){}
-      throw new IOException("Turbo batch aborted; no automatic replay: "+e,e);
-    }
+    }catch(Exception e){for(UsbRequest r:asyncPool)if(r!=null)try{r.cancel();}catch(Exception ignored){}throw new IOException("Async session aborted; no automatic replay: "+e,e);}
   }
   private UsbRequest[] asyncPool;
   private ByteBuffer[] asyncBuffers;
