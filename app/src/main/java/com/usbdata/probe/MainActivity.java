@@ -20,6 +20,12 @@ import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
+import java.net.InetAddress;
+import java.net.Inet4Address;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -57,7 +63,12 @@ public class MainActivity extends Activity {
   private final Set<Integer> completedRows=new HashSet<>();
   private final class QueueRow {TextView name,detail,speed;ProgressBar progress;Button pause,remove,open,openOther;long done,total=-1;double rate;String state="Antrean";}
   private final Runnable linkPoll=new Runnable(){public void run(){if(!destroyed){refreshLink();mainHandler.postDelayed(this,1500);}}};
-  private Spinner performance;
+  private Spinner performance,transport;
+  private LinearLayout usbOptions,wirelessOptions;
+  private TextView pairingDisplay,wirelessHelp;
+  private EditText pairingInput;
+  private Button copyPairing,networkSettings,stopWaiting;
+  private String visiblePairing="";
   private int sessionPerformance;
   private int adaptiveDepth=4, tuneWindows=0, bestDepth=4;
   private double bestRate=0, trialRate=0;
@@ -143,6 +154,7 @@ public class MainActivity extends Activity {
     openReceivedFolder.setVisibility(uiMode==TransferEngine.RECEIVE?View.VISIBLE:View.GONE);
     queuePanel.setVisibility(uiMode==TransferEngine.SEND||uiMode==TransferEngine.RECEIVE?View.VISIBLE:View.GONE);
     reconnect.setVisibility(!busy.get()?View.VISIBLE:View.GONE);
+    if(screen==CONNECT)updateConnectionUi();
     pageScroll.post(()->pageScroll.scrollTo(0,0));
   }
   @Override public void onBackPressed(){
@@ -167,12 +179,12 @@ public class MainActivity extends Activity {
     homeScreen=column();pad(homeScreen,18);add(content,homeScreen,0);
     LinearLayout hero=column();hero.setGravity(Gravity.CENTER);hero.setBackground(gradient(0xff1249bf,0xff2688ff,22));pad(hero,24);
     ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.sharec_icon);hero.addView(logo,new LinearLayout.LayoutParams(dp(92),dp(92)));
-    add(hero,txt("Berbagi tanpa internet",23,WHITE,true),12);add(hero,txt("Transfer file melalui kabel USB",14,0xffd6e7ff,false),6);add(homeScreen,hero,0);
+    add(hero,txt("Berbagi tanpa internet",23,WHITE,true),12);add(hero,txt("Transfer file melalui Wi-Fi atau USB",14,0xffd6e7ff,false),6);add(homeScreen,hero,0);
     LinearLayout actions=row();
     pickFiles=action("↑\nKirim",BLUE,WHITE,120);pickFiles.setTextSize(23);pickFiles.setOnClickListener(v->pick(true));weight(actions,pickFiles,0);
     pickFolder=action("↓\nTerima",GREEN,WHITE,120);pickFolder.setTextSize(23);pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(homeScreen,actions,18);
     homeResume=action("Lanjutkan antrean tersimpan",PALE,BLUE,52);homeResume.setOnClickListener(v->{uiMode=TransferEngine.SEND;showChosenQueue();updateSelection();showScreen(CONNECT);});add(homeScreen,homeResume,12);
-    add(homeScreen,txt("ShareC 0.3.3  •  Offline  •  SHA-256",12,MUTED,false),18);
+    add(homeScreen,txt("ShareC 0.4.0  •  Offline  •  SHA-256",12,MUTED,false),18);
 
     connectScreen=column();pad(connectScreen,16);add(content,connectScreen,0);
     LinearLayout connection=panel(connectScreen,0);
@@ -182,13 +194,24 @@ public class MainActivity extends Activity {
     linkDetail=txt("Sambungkan kabel USB.",13,MUTED,false);add(connection,linkDetail,6);
     connectStatus=txt("Hubungkan kabel data lalu tekan tombol di bawah.",13,DARK,false);add(connection,connectStatus,12);
     primary=action("Hubungkan",BLUE,WHITE,52);primary.setOnClickListener(v->autoStart());add(connection,primary,16);
-    LinearLayout roles=row();host=action("HOST",PALE,BLUE,44);host.setOnClickListener(v->scanHost());weight(roles,host,0);receiver=action("ACCESSORY",PALE,BLUE,44);receiver.setOnClickListener(v->scanAccessory());weight(roles,receiver,8);add(connection,roles,8);
-    add(connection,txt("Opsi manual jika deteksi otomatis belum berhasil.",12,MUTED,false),6);
-    LinearLayout extras=panel(connectScreen,14);add(extras,txt("Mode kecepatan",18,DARK,true),0);
+    add(connection,txt("Jenis koneksi",15,DARK,true),14);
+    transport=new Spinner(this);ArrayAdapter<String> transports=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Kabel USB","Wireless • Wi-Fi / hotspot"});transports.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);transport.setAdapter(transports);transport.setSelection(1);add(connection,transport,6);
+    usbOptions=column();add(connection,usbOptions,0);
+    LinearLayout roles=row();host=action("HOST",PALE,BLUE,44);host.setOnClickListener(v->scanHost());weight(roles,host,0);receiver=action("ACCESSORY",PALE,BLUE,44);receiver.setOnClickListener(v->scanAccessory());weight(roles,receiver,8);add(usbOptions,roles,8);
+    add(usbOptions,txt("Opsi manual jika deteksi otomatis belum berhasil.",12,MUTED,false),6);
+    LinearLayout extras=panel(usbOptions,14);add(extras,txt("Mode kecepatan",18,DARK,true),0);
     performance=new Spinner(this);ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Stable • kompatibilitas","Turbo • antrean 4","HyperTurbo • adaptif 4/8/16"});modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);performance.setAdapter(modes);add(extras,performance,8);
     add(extras,txt("Mode performa berlaku pada HOST. Stable adalah default. Turbo/HyperTurbo eksperimental.",12,MUTED,false),4);
     benchmarkButton=action("Uji kecepatan (opsional) ›",PALE,BLUE,46);benchmarkButton.setOnClickListener(v->showBenchmark());add(extras,benchmarkButton,12);
     Button diag=action("Diagnostik",PALE,BLUE,44);diag.setOnClickListener(v->showLogs());add(extras,diag,8);
+    wirelessOptions=panel(connectScreen,14);add(wirelessOptions,txt("Wireless lokal",18,DARK,true),0);
+    wirelessHelp=txt("",14,MUTED,false);add(wirelessOptions,wirelessHelp,8);
+    networkSettings=action("Pengaturan Wi-Fi",PALE,BLUE,44);networkSettings.setOnClickListener(v->{try{startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS));}catch(Exception e){Toast.makeText(this,"Buka pengaturan Wi-Fi secara manual",Toast.LENGTH_LONG).show();}});add(wirelessOptions,networkSettings,10);
+    pairingInput=new EditText(this);pairingInput.setSingleLine(true);pairingInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);pairingInput.setHint("IP:kode pairing dari penerima");pairingInput.setTextSize(14);add(wirelessOptions,pairingInput,10);
+    pairingDisplay=txt("Tekan Siap menerima untuk membuat kode.",15,BLUE,true);pairingDisplay.setTextIsSelectable(true);add(wirelessOptions,pairingDisplay,10);
+    copyPairing=action("Salin kode pairing",PALE,BLUE,44);copyPairing.setEnabled(false);copyPairing.setOnClickListener(v->{if(!visiblePairing.isEmpty()){android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("ShareC pairing",visiblePairing));Toast.makeText(this,"Kode disalin. Bagikan hanya ke pengirim yang dipercaya.",Toast.LENGTH_LONG).show();}});add(wirelessOptions,copyPairing,8);
+    stopWaiting=action("Batalkan menunggu",0xffffe9e9,0xffa62129,44);stopWaiting.setOnClickListener(v->stop());stopWaiting.setVisibility(View.GONE);add(wirelessOptions,stopWaiting,8);
+    transport.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(!busy.get())updateConnectionUi();}public void onNothingSelected(AdapterView<?> p){}});
     monitorScreen=column();pad(monitorScreen,16);add(content,monitorScreen,0);
     transferCard=panel(monitorScreen,0);
     progress=txt("Siap",15,DARK,true);add(transferCard,progress,0);
@@ -201,7 +224,7 @@ public class MainActivity extends Activity {
     openReceivedFolder=action("Buka folder ShareC",PALE,BLUE,48);openReceivedFolder.setOnClickListener(v->ReceivedActions.browse(this));add(monitorScreen,openReceivedFolder,12);
     reconnect=action("Hubungkan / lanjutkan antrean",BLUE,WHITE,50);reconnect.setOnClickListener(v->{connectStatus.setText("Hubungkan kedua perangkat untuk melanjutkan antrean.");showScreen(CONNECT);});add(monitorScreen,reconnect,12);
     Button cancel=action("Hentikan sesi",0xffffe9e9,0xffa62129,44);cancel.setOnClickListener(v->stop());add(monitorScreen,cancel,8);
-    log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();updateSelection();showScreen(HOME);
+    log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();updateSelection();updateConnectionUi();showScreen(HOME);
   }
   private void summarizeQueue(){
     long done=0,total=0;int complete=0,removed=0,known=0;double rate=0;boolean publishing=false;
@@ -303,7 +326,80 @@ public class MainActivity extends Activity {
     UsbAccessory[] list=usb.getAccessoryList();if(list!=null)for(UsbAccessory p:list)if("USBData".equals(p.getManufacturer())&&"PhoneBridge".equals(p.getModel()))return true;return false;
   }
   private int hostCandidates(){int n=0;for(UsbDevice d:usb.getDeviceList().values())if(aoa(d)||phoneCandidate(d))n++;return n;}
+  private boolean isWireless(){return transport!=null&&transport.getSelectedItemPosition()==1;}
+  private void updateConnectionUi(){
+    if(transport==null||wirelessOptions==null||usbOptions==null||pairingInput==null)return;
+    boolean wireless=isWireless(),receiving=uiMode==TransferEngine.RECEIVE;
+    usbOptions.setVisibility(wireless?View.GONE:View.VISIBLE);wirelessOptions.setVisibility(wireless?View.VISIBLE:View.GONE);
+    pairingInput.setVisibility(wireless&&!receiving?View.VISIBLE:View.GONE);
+    pairingDisplay.setVisibility(wireless&&receiving?View.VISIBLE:View.GONE);copyPairing.setVisibility(wireless&&receiving?View.VISIBLE:View.GONE);
+    if(wireless){
+      wirelessHelp.setText(receiving?"Sambungkan kedua HP ke Wi-Fi yang sama, atau nyalakan hotspot pada salah satu HP. Tekan Siap menerima, lalu berikan kode pairing ke pengirim.":"Sambungkan ke Wi-Fi/hotspot yang sama dengan penerima. Masukkan kode lengkap dari layar penerima.");
+      primary.setText(receiving?"Siap menerima":"Hubungkan & kirim");
+      if(!busy.get())connectStatus.setText("Tidak perlu internet. Gunakan jaringan lokal yang dipercaya.");
+    }else if(!busy.get()){connectStatus.setText("Hubungkan kabel data lalu tekan Hubungkan.");updateSelection();}
+    refreshLink();
+  }
+  private List<String> localAddresses()throws IOException{
+    TreeSet<String> ips=new TreeSet<>();
+    Enumeration<NetworkInterface> nets=NetworkInterface.getNetworkInterfaces();
+    if(nets!=null)while(nets.hasMoreElements()){
+      NetworkInterface net=nets.nextElement();if(!net.isUp()||net.isLoopback())continue;
+      // Skip common mobile, VPN and virtual tunnel interfaces; choose real local interfaces.
+      String n=net.getName().toLowerCase(Locale.ROOT);
+      if(n.startsWith("rmnet")||n.startsWith("ccmni")||n.startsWith("tun")||n.startsWith("ppp")||n.startsWith("v4-"))continue;
+      Enumeration<InetAddress> addrs=net.getInetAddresses();
+      while(addrs.hasMoreElements()){InetAddress addr=addrs.nextElement();if(addr instanceof Inet4Address&&addr.isSiteLocalAddress())ips.add(addr.getHostAddress());}
+    }
+    return new ArrayList<>(ips);
+  }
+  private void startWireless(){
+    if(busy.get())return;
+    if(uiMode!=TransferEngine.SEND&&uiMode!=TransferEngine.RECEIVE){Toast.makeText(this,"Uji benchmark tersedia pada mode USB. Pilih Kirim/Terima untuk wireless.",Toast.LENGTH_LONG).show();return;}
+    if(!prepare())return;
+    if(uiMode==TransferEngine.RECEIVE){
+      try{
+        List<String> ips=localAddresses();
+        if(ips.isEmpty()){connectStatus.setText("Belum menemukan IPv4 lokal. Nyalakan hotspot atau hubungkan Wi-Fi.");return;}
+        if(ips.size()==1)listenWireless(ips.get(0));
+        else new AlertDialog.Builder(this).setTitle("Pilih alamat jaringan lokal").setItems(ips.toArray(new String[0]),(d,w)->listenWireless(ips.get(w))).setNegativeButton("Batal",null).show();
+      }catch(IOException e){connectStatus.setText("Tidak dapat membaca jaringan lokal.");}
+    }else{
+      String code=pairingInput.getText().toString().trim();int cut=code.indexOf(':');
+      if(cut<1||cut!=code.lastIndexOf(':')){connectStatus.setText("Masukkan kode lengkap IP:kode dari penerima.");return;}
+      try{
+        Inet4Address addr=WirelessWire.localAddress(code.substring(0,cut));String token=code.substring(cut+1);WirelessWire.decodeToken(token);
+        start("wireless",()->{
+          try(Socket socket=new Socket()){
+            active=socket;if(cancelled)throw new IOException("Cancelled");
+            socket.connect(new InetSocketAddress(addr,WirelessWire.PORT),12000);
+            WirelessWire wire=WirelessWire.connect(socket,token,true);
+            if(cancelled)throw new IOException("Cancelled");note("Wireless pairing verified (client)");runProtocol(true,wire);
+          }
+        });
+      }catch(IOException e){connectStatus.setText("Kode pairing tidak valid. Salin ulang dari penerima.");}
+    }
+  }
+  private void listenWireless(String ip){
+    if(busy.get()||!isWireless()||uiMode!=TransferEngine.RECEIVE)return;
+    final String token=WirelessWire.token();
+    start("wireless",()->{
+      try(ServerSocket server=new ServerSocket()){
+        active=server;if(cancelled)throw new IOException("Cancelled");
+        server.setReuseAddress(true);server.bind(new InetSocketAddress(WirelessWire.localAddress(ip),WirelessWire.PORT),1);server.setSoTimeout(120000);
+        runOnUiThread(()->{if(!destroyed&&busy.get()&&!cancelled){visiblePairing=ip+":"+token;pairingDisplay.setText(visiblePairing);copyPairing.setEnabled(true);connectStatus.setText("Menunggu pengirim • kode berlaku untuk sesi ini (2 menit).");}});
+        try(Socket socket=server.accept()){
+          active=socket;if(cancelled)throw new IOException("Cancelled");
+          if(!socket.getInetAddress().isSiteLocalAddress())throw new IOException("Non-local peer refused");
+          server.close();WirelessWire wire=WirelessWire.connect(socket,token,false);
+          if(cancelled)throw new IOException("Cancelled");runOnUiThread(()->{visiblePairing="";copyPairing.setEnabled(false);pairingDisplay.setText("Kode sudah digunakan.");});
+          note("Wireless pairing verified (server)");runProtocol(false,wire);
+        }
+      }
+    });
+  }
   private void refreshLink(){
+    if(isWireless()){linkTitle.setText("Wi-Fi / hotspot lokal");linkDetail.setText("Kedua perangkat harus berada pada jaringan yang sama.");return;}
     try{
       if(ownAccessory()){linkTitle.setText("● USB accessory tersedia");linkDetail.setText("Peran ACCESSORY • USBData PhoneBridge");}
       else{int n=hostCandidates();linkTitle.setText(n==1?"● Perangkat USB ditemukan":n>1?"Beberapa perangkat USB ditemukan":"○ Belum ada pasangan USBData");
@@ -313,6 +409,7 @@ public class MainActivity extends Activity {
   private void autoStart(){
     if(busy.get())return;
     if(uiMode==TransferEngine.SEND&&chosenFiles.isEmpty()){pick(true);return;}
+    if(isWireless()){startWireless();return;}
     if(ownAccessory()){scanAccessory();return;}
     if(hostCandidates()==1){scanHost();return;}
     new AlertDialog.Builder(this).setTitle("Pilih peran USB").setMessage("Belum ada satu pasangan terdeteksi. HOST memulai handshake; ACCESSORY menunggu setelah handshake.")
@@ -323,8 +420,8 @@ public class MainActivity extends Activity {
     new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();showScreen(CONNECT);}).setNegativeButton("Batal",null).show();
   }
   private void showTools(){
-    new AlertDialog.Builder(this).setTitle("ShareC 0.3.3").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
-      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nHOST adalah perangkat yang mengendalikan kabel; ACCESSORY perangkat pasangannya. Arah kirim bebas. Setelah koneksi terputus, pilih kembali Mulai pada kedua perangkat dengan antrean yang sama.").setPositiveButton("OK",null).show();
+    new AlertDialog.Builder(this).setTitle("ShareC 0.4.0").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\nWireless: hubungkan kedua HP ke Wi-Fi/hotspot yang sama. Penerima membuat kode pairing, pengirim memasukkan kode lalu Hubungkan.\nUSB:\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nHOST adalah perangkat yang mengendalikan kabel; ACCESSORY perangkat pasangannya. Arah kirim bebas. Setelah koneksi terputus, pilih kembali Mulai pada kedua perangkat dengan antrean yang sama.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
   private void showLogs(){
@@ -362,14 +459,14 @@ public class MainActivity extends Activity {
     updateSelection();
   }
   private boolean prepare(){
-    sessionMode=uiMode;sessionPerformance=sessionMode==TransferEngine.BASELINE?0:performance.getSelectedItemPosition();sessionTurbo=sessionPerformance>0;adaptiveDepth=4;tuneWindows=0;bestDepth=4;bestRate=0;trialRate=0;
+    sessionMode=uiMode;sessionPerformance=isWireless()||sessionMode==TransferEngine.BASELINE?0:performance.getSelectedItemPosition();sessionTurbo=sessionPerformance>0;adaptiveDepth=4;tuneWindows=0;bestDepth=4;bestRate=0;trialRate=0;
     sessionFiles=new ArrayList<>(chosenFiles);sessionNames=new HashMap<>(chosenNames);sessionFolder=folder;
     if(sessionMode==TransferEngine.SEND&&sessionFiles.isEmpty()){note("Select files first");return false;}
     if(sessionMode==TransferEngine.RECEIVE&&Build.VERSION.SDK_INT<29&&checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},103);note("Grant storage permission then tap start again");return false;}
     return true;
   }
   private void controls(boolean enabled){
-    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);performance.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);
+    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);performance.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);transport.setEnabled(enabled);pairingInput.setEnabled(enabled);networkSettings.setEnabled(enabled);stopWaiting.setVisibility(!enabled&&isWireless()?View.VISIBLE:View.GONE);if(enabled){visiblePairing="";copyPairing.setEnabled(false);pairingDisplay.setText("Tekan Siap menerima untuk membuat kode baru.");}
   }
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
@@ -377,7 +474,7 @@ public class MainActivity extends Activity {
     if(selected==TransferEngine.RECEIVE)runOnUiThread(()->{clearQueueViews();});
     else if(selected==TransferEngine.SEND)runOnUiThread(()->{if(queueRows.isEmpty()||queueRows.values().iterator().next().pause==null)showChosenQueue();});
     runOnUiThread(()->{showScreen(MONITOR);progress.setText("Terhubung • sesi berlangsung");});
-    note("Protocol 4 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
+    note("Protocol 4 negotiation OK; mode="+selected+"; transport="+("wireless".equals(mode)?"Wi-Fi encrypted TCP":"USB")+"; turbo="+(isHost&&sessionTurbo));
     ResumeEngine.Monitor monitor=new ResumeEngine.Monitor(){
       public long action(int i){return queueActions.getOrDefault(i,ResumeEngine.GO);}
       public void published(int i,String name,String locator){runOnUiThread(()->receivedLocators.put(i,locator==null?"":locator));}
