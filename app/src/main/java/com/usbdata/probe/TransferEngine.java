@@ -5,6 +5,7 @@ import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.*;
 
 final class TransferEngine {
     static final int FRAME=16383, CONTROL=63, META=1023, DEPTH=4;
@@ -15,6 +16,7 @@ final class TransferEngine {
     interface Wire {
         void send(byte[] data)throws IOException;
         void recv(byte[] data)throws IOException;
+        default int window(){return DEPTH;}
         default void batch(byte[][] data,int count,boolean tx)throws IOException {
             for(int i=0;i<count;i++){if(tx)send(data[i]);else recv(data[i]);}
         }
@@ -90,6 +92,7 @@ final class TransferEngine {
         int off=0;while(off<n){int r=in.read(b,off,n-off);if(r<=0)throw new EOFException("Source ended early");off+=r;}
     }
     static byte[] payload(Wire w,InputStream in,OutputStream out,long total,boolean tx,Monitor m,String name)throws IOException{
+        if(w.window()>DEPTH)return pipelined(w,in,out,total,tx,m,name);
         byte[][] frames=new byte[DEPTH][FRAME];int[] sizes=new int[DEPTH];MessageDigest digest=sha();
         long done=0,start=System.nanoTime(),last=start;
         while(done<total){
@@ -107,6 +110,62 @@ final class TransferEngine {
         if(out!=null)out.flush();
         m.progress(name,done,total,start);
         return digest.digest();
+    }
+    // Two reusable windows. Only the storage worker touches the file stream and digest;
+    // only the session thread touches the USB wire. Join before returning/aborting.
+    static final class Window {
+        final byte[][] frames;final int[] sizes;int count;long end;
+        Window(int n){frames=new byte[n][FRAME];sizes=new int[n];}
+        void shape(long start,long total){count=0;end=start;while(count<frames.length&&end<total){int n=(int)Math.min(FRAME,total-end);sizes[count++]=n;end+=n;}}
+        void read(InputStream in,MessageDigest md,Monitor m)throws IOException{
+            for(int i=0;i<count;i++){m.check();int n=sizes[i];readExactly(in,frames[i],n);if(n<FRAME)Arrays.fill(frames[i],n,FRAME,(byte)0);md.update(frames[i],0,n);}
+        }
+        void write(OutputStream out,MessageDigest md,Monitor m)throws IOException{
+            for(int i=0;i<count;i++){m.check();out.write(frames[i],0,sizes[i]);md.update(frames[i],0,sizes[i]);}
+        }
+    }
+    static void await(Future<?> f)throws IOException{
+        if(f==null)return;
+        try{f.get();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Storage pipeline interrupted",e);}
+        catch(ExecutionException e){throw new IOException("Storage pipeline failed",e.getCause());}
+    }
+    static byte[] pipelined(Wire w,InputStream in,OutputStream out,long total,boolean tx,Monitor m,String name)throws IOException{
+        int depth=Math.min(32,Math.max(DEPTH,w.window()));
+        Window a=new Window(depth),b=new Window(depth);
+        MessageDigest md=sha();ExecutorService io=Executors.newSingleThreadExecutor();
+        Future<?> pending=null;long done=0,start=System.nanoTime(),last=start;
+        try{
+            if(tx&&total>0){a.shape(0,total);final Window first=a;pending=io.submit(()->{first.read(in,md,m);return null;});}
+            while(done<total){
+                m.check();
+                if(tx){
+                    await(pending);pending=null;
+                    if(a.end<total){b.shape(a.end,total);final Window next=b;pending=io.submit(()->{next.read(in,md,m);return null;});}
+                    w.batch(a.frames,a.count,true);
+                }else{
+                    a.shape(done,total);
+                    w.batch(a.frames,a.count,false);
+                    await(pending);pending=null;
+                    final Window ready=a;pending=io.submit(()->{ready.write(out,md,m);return null;});
+                }
+                done=a.end;Window swap=a;a=b;b=swap;
+                long now=System.nanoTime();
+                if(done==total||now-last>=500000000L){m.progress(name,done,total,start);last=now;}
+            }
+            await(pending);pending=null;
+            if(tx&&in.read()!=-1)throw new IOException("Source grew during transfer");
+            if(out!=null)out.flush();
+            m.progress(name,done,total,start);return md.digest();
+        }finally{
+            // No next operation can access the stream until the current worker has joined.
+            // File providers can block; closing is best-effort on interrupted/error paths.
+            if(pending!=null){
+                try{await(pending);}catch(IOException ignored){pending.cancel(true);}
+            }
+            io.shutdownNow();
+            try{if(!io.awaitTermination(5,TimeUnit.SECONDS))throw new IOException("Storage worker did not terminate");}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Storage shutdown interrupted",e);}
+        }
     }
     static void files(Wire w,int mode,Storage storage,Monitor m)throws IOException{
         if(mode==SEND){
@@ -145,16 +204,19 @@ final class TransferEngine {
         m.log("PASS: file batch complete; end-to-end streaming SHA-256 verified");
     }
     static void fast(Wire w,boolean host,Monitor m)throws IOException{
-        final int rounds=1024; // 4 x 16383 x 1024, about 64 MiB each way
+        final int framesTotal=4096;
+        final int window=Math.min(32,Math.max(DEPTH,w.window()));
         for(int phase=0;phase<2;phase++){
-            boolean tx=host==(phase==0);byte[][] data=new byte[DEPTH][FRAME],pattern=new byte[DEPTH][FRAME];
+            boolean tx=host==(phase==0);
+            byte[][] data=new byte[window][FRAME],pattern=new byte[DEPTH][FRAME];
             Random rng=new Random(0x555344L+phase);
-            for(int i=0;i<DEPTH;i++){rng.nextBytes(pattern[i]);if(tx)System.arraycopy(pattern[i],0,data[i],0,FRAME);}
-            MessageDigest digest=sha();long start=System.nanoTime(),last=start,total=(long)rounds*DEPTH*FRAME;
-            for(int r=0;r<rounds;r++){
-                m.check();w.batch(data,DEPTH,tx);
-                for(int i=0;i<DEPTH;i++){if(!tx&&!Arrays.equals(data[i],pattern[i]))throw new IOException("Fast benchmark mismatch round "+r+" frame "+i);digest.update(data[i]);}
-                long now=System.nanoTime();if(r==rounds-1||now-last>=500000000L){m.progress(tx?"Fast TX":"Fast RX",(long)(r+1)*DEPTH*FRAME,total,start);last=now;}
+            for(int i=0;i<DEPTH;i++)rng.nextBytes(pattern[i]);
+            if(tx)for(int i=0;i<window;i++)System.arraycopy(pattern[i%DEPTH],0,data[i],0,FRAME);
+            MessageDigest digest=sha();long start=System.nanoTime(),last=start,total=(long)framesTotal*FRAME;
+            for(int frame=0;frame<framesTotal;){
+                m.check();int count=Math.min(window,framesTotal-frame);w.batch(data,count,tx);
+                for(int i=0;i<count;i++){if(!tx&&!Arrays.equals(data[i],pattern[(frame+i)%DEPTH]))throw new IOException("Fast benchmark mismatch frame "+(frame+i));digest.update(data[i]);}
+                frame+=count;long now=System.nanoTime();if(frame==framesTotal||now-last>=500000000L){m.progress(tx?"Fast TX":"Fast RX",(long)frame*FRAME,total,start);last=now;}
             }
             double seconds=(System.nanoTime()-start)/1e9;
             byte[] local=digest.digest();if(tx)equal(local,digestFrom(w,VERIFIED,phase,total));else w.send(control(VERIFIED,phase,total,local));
