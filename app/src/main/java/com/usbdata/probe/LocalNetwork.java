@@ -13,6 +13,7 @@ final class LocalNetwork implements AutoCloseable {
   void status(String message);
   void hotspot(String ssid,String password);
   void connected();
+  void directConnected(boolean owner,InetAddress ownerAddress);
   void directPeer(String name,String address);
  }
  final Activity a;final Events events;final Handler main=new Handler(Looper.getMainLooper());
@@ -64,7 +65,7 @@ final class LocalNetwork implements AutoCloseable {
    if(channel==null)throw new IllegalStateException("No channel");
    receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
     if(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION.equals(i.getAction())&&!closed&&channel!=null){
-     try{p2p.requestConnectionInfo(channel,info->{if(!closed&&info.groupFormed&&groupRequested&&!groupNotified){groupNotified=true;events.status("Grup Wi-Fi Direct terbentuk. Mencari layanan ShareC…");events.connected();}});}catch(Exception ignored){}
+     try{p2p.requestConnectionInfo(channel,info->{if(!closed&&info.groupFormed&&groupRequested&&!groupNotified){groupNotified=true;events.status("Grup Wi-Fi Direct terbentuk. Menyiapkan transfer…");events.directConnected(info.isGroupOwner,info.groupOwnerAddress);}});}catch(Exception ignored){}
     }
    }};
    IntentFilter f=new IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
