@@ -428,6 +428,39 @@ public class MainActivity extends Activity {
       }
     });
   }
+  // Wi-Fi Direct network ownership is independent of file sender/receiver.
+  // The group owner listens; its partner dials the IP supplied by Android.
+  private static final int DIRECT_PORT=48372;
+  private void startDirectTransport(boolean owner,InetAddress address){
+    if(busy.get()||!prepare())return;
+    if(!(address instanceof Inet4Address)||!address.isSiteLocalAddress()){discoverStatus.setText("Alamat grup Wi-Fi Direct tidak tersedia. Coba Wi-Fi lokal.");return;}
+    closeDiscovery();discoverStatus.setText(owner?"Wi-Fi Direct • group owner":"Wi-Fi Direct • client");
+    start("wireless",()->{
+      if(owner){
+        try(ServerSocket server=new ServerSocket()){
+          active=server;if(cancelled)throw new IOException("Cancelled");server.setReuseAddress(true);server.bind(new InetSocketAddress(address,DIRECT_PORT),1);server.setSoTimeout(120000);
+          try(Socket socket=server.accept()){
+            active=socket;server.close();if(cancelled||!socket.getInetAddress().isSiteLocalAddress())throw new IOException("Peer unavailable");
+            WirelessWire wire=WirelessWire.auto(socket,false,deviceName(),this::confirmPeer);
+            if(cancelled)throw new IOException("Cancelled");runProtocol(false,wire);
+          }
+        }
+      }else{
+        Socket connected=null;IOException failure=null;
+        for(int attempt=0;attempt<6&&!cancelled;attempt++){
+          Socket candidate=new Socket();active=candidate;
+          try{candidate.connect(new InetSocketAddress(address,DIRECT_PORT),3500);connected=candidate;break;}
+          catch(IOException e){failure=e;try{candidate.close();}catch(IOException ignored){}if(!cancelled)Thread.sleep(700);}
+        }
+        if(connected==null)throw new IOException("Wi-Fi Direct peer did not start",failure);
+        try(Socket socket=connected){
+          active=socket;if(cancelled)throw new IOException("Cancelled");
+          WirelessWire wire=WirelessWire.auto(socket,true,deviceName(),this::confirmPeer);
+          if(cancelled)throw new IOException("Cancelled");runProtocol(true,wire);
+        }
+      }
+    });
+  }
   private boolean confirmPeer(String peer,String fingerprint)throws IOException{
     CompletableFuture<Boolean> answer=new CompletableFuture<>();pendingApproval.set(answer);
     runOnUiThread(()->{
@@ -444,8 +477,9 @@ public class MainActivity extends Activity {
   private LocalNetwork ensureLocalNetwork(){
     if(localNetwork==null)localNetwork=new LocalNetwork(this,new LocalNetwork.Events(){
       public void status(String msg){discoverStatus.setText(msg);}
-      public void hotspot(String ssid,String pass){hotspotInfo.setText("SSID: "+ssid+"\nSandi Wi-Fi: "+pass+"\nSambungkan perangkat lain via Wi-Fi.");}
+      public void hotspot(String ssid,String pass){hotspotInfo.setText("SSID: "+ssid+"\nSandi Wi-Fi: "+pass+"\nSambungkan perangkat lain via Wi-Fi.");mainHandler.postDelayed(()->{if(!busy.get()&&currentScreen==CONNECT&&!manualMode&&isWireless()){autoStarted=false;maybeAutoDiscover();}},1500);}
       public void connected(){if(!busy.get()&&currentScreen==CONNECT&&isWireless()&&!manualMode){directMode=false;startAutoDiscovery();}}
+      public void directConnected(boolean owner,InetAddress address){if(directMode&&!busy.get()&&currentScreen==CONNECT&&isWireless()&&!manualMode){directMode=false;startDirectTransport(owner,address);}}
       public void directPeer(String name,String addr){if(directMode&&!busy.get()&&!peerButtons.containsKey(addr)){Button p=action(name+" • Direct ›",PALE,BLUE,52);p.setOnClickListener(v->{if(localNetwork!=null)localNetwork.connectDirect(addr);});add(peerList,p,6);peerButtons.put(addr,p);}}
     });return localNetwork;
   }
