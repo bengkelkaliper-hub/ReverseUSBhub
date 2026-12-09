@@ -32,6 +32,7 @@ final class TransferEngine {
     interface Target extends Closeable {
         OutputStream stream();
         void commit()throws IOException;
+        default String locator(){return "";}
         void abort();
     }
     interface Storage {
