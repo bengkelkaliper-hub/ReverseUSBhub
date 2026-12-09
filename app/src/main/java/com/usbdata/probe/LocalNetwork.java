@@ -7,6 +7,7 @@ import android.net.wifi.p2p.*;
 import android.net.wifi.p2p.nsd.*;
 import android.os.*;
 import java.util.*;
+import java.net.InetAddress;
 
 final class LocalNetwork implements AutoCloseable {
  interface Events {
