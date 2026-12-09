@@ -1,7 +1,7 @@
 name: ShareC APK
 on:
   push:
-    branches: [sharec-v0.4.0]
+    branches: [sharec-v0.5.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,11 +30,11 @@ jobs:
       - run: gradle --no-daemon :app:assembleDebug
       - run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/ShareC-v0.4.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/ShareC-v0.5.0-debug.apk
           cd dist
-          sha256sum ShareC-v0.4.0-debug.apk > SHA256SUMS.txt
+          sha256sum ShareC-v0.5.0-debug.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ShareC-v0.4.0
+          name: ShareC-v0.5.0
           path: dist/
           if-no-files-found: error
