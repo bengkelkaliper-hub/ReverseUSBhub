@@ -65,11 +65,11 @@ final class ResumeEngine {
  static void send(TransferEngine.Wire w,TransferEngine.Storage storage,UUID id,Monitor m)throws IOException{
   int count=storage.count();if(count<1||count>TransferEngine.MAX_FILES)throw new IOException("Invalid count");
   w.send(msg(BATCH,-1,count,uuid(id)));TransferEngine.Meta[] meta=new TransferEngine.Meta[count];
-  for(int i=0;i<count;i++){m.check();try(TransferEngine.Source s=storage.open(i)){meta[i]=new TransferEngine.Meta(s.name(),s.length());w.send(TransferEngine.metadata(i,s.name(),s.length()));}}
+  for(int i=0;i<count;i++){m.check();try(TransferEngine.Source s=storage.open(i)){meta[i]=new TransferEngine.Meta(s.name(),s.length());w.send(TransferEngine.metadata(i,s.name(),s.length()));m.row(i,s.name(),-1,s.length(),0,"Antrean");}}
   if(val(w,MANIFEST,-1)!=count)throw new IOException("Manifest rejected");
   for(int i=0;i<count;i++){
    TransferEngine.Meta x=meta[i];long action=m.action(i);w.send(msg(OFFER,i,action,null));
-   if(action!=GO){if(val(w,ACK,i)!=action)throw new IOException("Action mismatch");m.row(i,x.name,-1,x.size,0,status(action));continue;}
+   if(action!=GO){if(val(w,ACK,i)!=action)throw new IOException("Action mismatch");m.row(i,x.name,action==REMOVE?0:-1,x.size,0,status(action));continue;}
    try(TransferEngine.Source s=storage.open(i)){
     if(s.length()!=x.size||!s.name().equals(x.name))throw new IOException("Source changed");
     ByteBuffer reply=read(w,OFFSET,i);long offset=reply.getLong();byte[] expected=hash(reply);
@@ -127,6 +127,7 @@ final class ResumeEngine {
    action=val(w,ACTION,i);if(action!=GO){if(action!=REMOVE&&action!=PAUSE)throw new IOException("Invalid action");if(action==REMOVE&&!e.complete)e.remove();w.send(msg(ACK,i,action,null));m.row(i,x.name,e.complete?x.size:action==REMOVE?0:done,x.size,0,e.complete?"Selesai":status(action));continue;}
    byte[] digest=e.complete?e.finalHash:full.digest();TransferEngine.equal(digest,TransferEngine.digestFrom(w,FINAL,i,x.size));
    if(!e.complete){
+    if(e.part.getUsableSpace()<x.size)throw new IOException("Insufficient free space for final copy");
     m.row(i,x.name,x.size,x.size,0,"Menyimpan");
     TransferEngine.Target target=storage.create(x.name,x.size);boolean published=false;
     try(InputStream in=new BufferedInputStream(new FileInputStream(e.part))){
