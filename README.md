@@ -12,3 +12,6 @@ CI artifact: USBData-v0.2.0 (APK and checksum).
 Original USBData blue/white UI inspired by the Send/Receive-first pattern of SHAREit. Native Android widgets; no third-party dependencies or ads. Home, live local USB detection, file/folder picker, automatic role suggestion with manual HOST/ACCESSORY override, progress card, benchmark chooser and diagnostics dialog. USB transport methods and TransferEngine.java retained; protocol 3 unchanged. UI status is detection, not proof of completed handshake. No new speed claims. System SAF picker retained; no custom media browser, transfer history database, wireless features or background service. Screen layout and runtime require device testing.
 
 CI artifact: USBData-v0.2.1 (APK and checksum).
+
+## V0.2.2 — native file picker
+Five tabs with search and multi-selection across tabs. MediaStore lists permitted media; SAF browsing covers other documents. Installed launcher apps with readable original APKs can be selected; split APKs are grouped for selection but transferred as separate package-prefixed APK components. No app data, no universal APK generation, no installer. No all-files access. Maximum 100 components. Media thumbnails not implemented. Protocol and Turbo unchanged; runtime Android validation pending.
