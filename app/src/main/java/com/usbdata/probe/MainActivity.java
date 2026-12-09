@@ -44,6 +44,8 @@ public class MainActivity extends Activity {
   private TextView selection,progress;
   private ProgressBar bar;
   private final ArrayList<Uri> chosenFiles=new ArrayList<>();
+  private final HashMap<Uri,String> chosenNames=new HashMap<>();
+  private Map<Uri,String> sessionNames=Collections.emptyMap();
   private Uri folder;
   private int sessionMode=TransferEngine.BASELINE;
   private boolean sessionTurbo;
@@ -108,7 +110,7 @@ public class MainActivity extends Activity {
   private void pick(boolean send){
     if(busy.get())return;
     Intent i;
-    if(send){i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+    if(send){startActivityForResult(new Intent(this,PickerActivity.class),102);return;}
     else{i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}
     startActivityForResult(i,send?100:101);
   }
@@ -155,7 +157,7 @@ public class MainActivity extends Activity {
     add(extras,txt("Antrean asinkron eksperimental. Matikan jika transfer gagal.",12,MUTED,false),0);
     benchmarkButton=action("Uji kecepatan  ›",PALE,BLUE,46);benchmarkButton.setOnClickListener(v->showBenchmark());add(extras,benchmarkButton,12);
     Button diagnostics=action("Aktivitas & log  ›",PALE,BLUE,46);diagnostics.setOnClickListener(v->showLogs());add(extras,diagnostics,8);
-    TextView foot=txt("USBData 0.2.1   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
+    TextView foot=txt("USBData 0.2.2   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
     log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();
     updateSelection();
   }
@@ -190,7 +192,7 @@ public class MainActivity extends Activity {
     new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();}).setNegativeButton("Batal",null).show();
   }
   private void showTools(){
-    new AlertDialog.Builder(this).setTitle("USBData 0.2.1").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+    new AlertDialog.Builder(this).setTitle("USBData 0.2.2").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
       if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima dan folder pada penerima.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nUntuk konfigurasi Goobox: tablet HOST, HP ACCESSORY. Arah kirim tidak bergantung pada peran USB.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
@@ -208,18 +210,24 @@ public class MainActivity extends Activity {
   @Override protected void onActivityResult(int request,int result,Intent data){
     super.onActivityResult(request,result,data);
     if(result!=RESULT_OK||data==null||busy.get())return;
-    if(request==100){
+    if(request==102){
+      ArrayList<String> sources=data.getStringArrayListExtra("sources"),names=data.getStringArrayListExtra("names");
+      if(sources==null||names==null||sources.size()!=names.size()||sources.isEmpty()||sources.size()>TransferEngine.MAX_FILES)return;
+      chosenFiles.clear();chosenNames.clear();
+      for(int j=0;j<sources.size();j++){Uri u=Uri.parse(sources.get(j));if(!"content".equals(u.getScheme())&&!"file".equals(u.getScheme()))continue;chosenFiles.add(u);chosenNames.put(u,names.get(j));}
+      uiMode=TransferEngine.SEND;
+    }else if(request==100){
       LinkedHashSet<Uri> list=new LinkedHashSet<>();
       if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)list.add(data.getClipData().getItemAt(i).getUri());
       else if(data.getData()!=null)list.add(data.getData());
       if(list.size()>TransferEngine.MAX_FILES){note("Select at most 100 files");return;}
-      chosenFiles.clear();chosenFiles.addAll(list);uiMode=TransferEngine.SEND;
+      chosenFiles.clear();chosenNames.clear();chosenFiles.addAll(list);uiMode=TransferEngine.SEND;
     }else if(request==101&&data.getData()!=null){folder=data.getData();uiMode=TransferEngine.RECEIVE;}
     updateSelection();
   }
   private boolean prepare(){
     sessionMode=uiMode;sessionTurbo=turbo.isChecked()&&sessionMode!=TransferEngine.BASELINE;
-    sessionFiles=new ArrayList<>(chosenFiles);sessionFolder=folder;
+    sessionFiles=new ArrayList<>(chosenFiles);sessionNames=new HashMap<>(chosenNames);sessionFolder=folder;
     if(sessionMode==TransferEngine.SEND&&sessionFiles.isEmpty()){note("Select files first");return false;}
     if(sessionMode==TransferEngine.RECEIVE&&sessionFolder==null){note("Select a receive folder first");return false;}
     return true;
@@ -248,12 +256,15 @@ public class MainActivity extends Activity {
     public int count(){return sessionFiles.size();}
     public TransferEngine.Source open(int index)throws IOException{
       Uri u=sessionFiles.get(index);String name=null;long size=-1;
-      try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){
+      boolean apk="file".equals(u.getScheme());
+      File local=apk?new File(u.getPath()):null;
+      if(apk){if(!local.isFile()||!local.canRead()||!local.getName().endsWith(".apk"))throw new IOException("APK no longer accessible");name=sessionNames.get(u);size=local.length();}
+      else try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){
         if(c!=null&&c.moveToFirst()){name=c.getString(0);if(!c.isNull(1))size=c.getLong(1);}
       }
       TransferEngine.safeName(name);
       if(size<0||size>TransferEngine.MAX_SIZE)throw new IOException("File provider must expose a valid size");
-      InputStream raw=getContentResolver().openInputStream(u);if(raw==null)throw new IOException("Cannot open source");
+      InputStream raw=apk?new FileInputStream(local):getContentResolver().openInputStream(u);if(raw==null)throw new IOException("Cannot open source");
       final String fileName=name;final long length=size;final InputStream in=new BufferedInputStream(raw,256*1024);
       return new TransferEngine.Source(){public String name(){return fileName;}public long length(){return length;}public InputStream stream(){return in;}public void close()throws IOException{in.close();}};
     }
