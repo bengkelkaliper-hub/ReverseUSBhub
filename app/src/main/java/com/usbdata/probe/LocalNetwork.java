@@ -22,7 +22,7 @@ final class LocalNetwork implements AutoCloseable {
  volatile Network network;
  WifiP2pManager.Channel channel;
  BroadcastReceiver receiver;
- boolean hotspotRequested,closed,directStarted,groupRequested;
+ boolean hotspotRequested,closed,directStarted,groupRequested,groupNotified;
  int generation;
  LocalNetwork(Activity a,Events e){this.a=a;events=e;wifi=(WifiManager)a.getApplicationContext().getSystemService(Context.WIFI_SERVICE);cm=(ConnectivityManager)a.getSystemService(Context.CONNECTIVITY_SERVICE);p2p=(WifiP2pManager)a.getSystemService(Context.WIFI_P2P_SERVICE);}
  void createHotspot(){
@@ -64,12 +64,13 @@ final class LocalNetwork implements AutoCloseable {
    if(channel==null)throw new IllegalStateException("No channel");
    receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
     if(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION.equals(i.getAction())&&!closed&&channel!=null){
-     try{p2p.requestConnectionInfo(channel,info->{if(!closed&&info.groupFormed&&groupRequested){events.status("Grup Wi-Fi Direct terbentuk. Mencari layanan ShareC…");events.connected();}});}catch(Exception ignored){}
+     try{p2p.requestConnectionInfo(channel,info->{if(!closed&&info.groupFormed&&groupRequested&&!groupNotified){groupNotified=true;events.status("Grup Wi-Fi Direct terbentuk. Mencari layanan ShareC…");events.connected();}});}catch(Exception ignored){}
     }
    }};
    IntentFilter f=new IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
    if(Build.VERSION.SDK_INT>=33)a.registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);else a.registerReceiver(receiver,f);
-   if(receiving){
+   p2p.requestGroupInfo(channel,existing->{if(closed||channel==null)return;if(existing!=null){events.status("Sudah ada grup Wi-Fi Direct. Putuskan grup lama melalui pengaturan sebelum mencoba.");closeDirect();return;}
+   try{if(receiving){
     groupRequested=true;
     Map<String,String> record=new HashMap<>();record.put("name",name);record.put("v","1");
     WifiP2pDnsSdServiceInfo info=WifiP2pDnsSdServiceInfo.newInstance("ShareC","_sharec._tcp",record);
@@ -80,7 +81,7 @@ final class LocalNetwork implements AutoCloseable {
     });
     WifiP2pDnsSdServiceRequest req=WifiP2pDnsSdServiceRequest.newInstance("_sharec._tcp");
     p2p.addServiceRequest(channel,req,action("Mencari penerima Wi-Fi Direct…",()->p2p.discoverServices(channel,action("Pencarian Wi-Fi Direct aktif",null))));
-   }
+   }}catch(Exception e){events.status("Wi-Fi Direct discovery gagal.");closeDirect();}});
   }catch(Exception e){events.status("Wi-Fi Direct gagal: "+e.getClass().getSimpleName());closeDirect();}
  }
  WifiP2pManager.ActionListener action(String ok,Runnable next){return new WifiP2pManager.ActionListener(){
@@ -95,8 +96,8 @@ final class LocalNetwork implements AutoCloseable {
  }
  void closeDirect(){
   if(receiver!=null){try{a.unregisterReceiver(receiver);}catch(Exception ignored){}receiver=null;}
-  if(channel!=null){try{p2p.clearLocalServices(channel,null);p2p.clearServiceRequests(channel,null);p2p.stopPeerDiscovery(channel,null);if(groupRequested){p2p.cancelConnect(channel,null);p2p.removeGroup(channel,null);}}catch(Exception ignored){}try{channel.close();}catch(Exception ignored){}channel=null;}
-  directStarted=false;groupRequested=false;
+  if(channel!=null){try{p2p.clearLocalServices(channel,null);p2p.clearServiceRequests(channel,null);p2p.stopPeerDiscovery(channel,null);if(groupRequested){p2p.cancelConnect(channel,null);p2p.removeGroup(channel,null);}}catch(Exception ignored){}try{if(Build.VERSION.SDK_INT>=27)channel.close();}catch(Exception ignored){}channel=null;}
+  directStarted=false;groupRequested=false;groupNotified=false;
  }
  public void close(){
   if(closed)return;closed=true;generation++;closeDirect();
