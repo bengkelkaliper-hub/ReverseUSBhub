@@ -44,7 +44,8 @@ public class MainActivity extends Activity {
   private LinearLayout transferCard,queuePanel,homeScreen,connectScreen,monitorScreen;
   private ScrollView pageScroll;
   private TextView screenTitle,connectStatus,queueSummary;
-  private Button addMore,reconnect,homeResume;
+  private Button addMore,reconnect,homeResume,openReceivedFolder;
+  private final Map<Integer,String> receivedLocators=new HashMap<>();
   private int currentScreen=0;
   private boolean negotiated;
   private boolean sessionFailed;
@@ -54,7 +55,7 @@ public class MainActivity extends Activity {
   private final ConcurrentHashMap<Integer,Long> queueActions=new ConcurrentHashMap<>();
   private final Map<Integer,QueueRow> queueRows=new LinkedHashMap<>();
   private final Set<Integer> completedRows=new HashSet<>();
-  private final class QueueRow {TextView name,detail,speed;ProgressBar progress;Button pause,remove;long done,total=-1;double rate;String state="Antrean";}
+  private final class QueueRow {TextView name,detail,speed;ProgressBar progress;Button pause,remove,open,openOther;long done,total=-1;double rate;String state="Antrean";}
   private final Runnable linkPoll=new Runnable(){public void run(){if(!destroyed){refreshLink();mainHandler.postDelayed(this,1500);}}};
   private Spinner performance;
   private int sessionPerformance;
@@ -139,6 +140,7 @@ public class MainActivity extends Activity {
     screenTitle.setText(screen==HOME?"ShareC":screen==CONNECT?"Sambungkan perangkat":uiMode==TransferEngine.SEND?"Mengirim file":uiMode==TransferEngine.RECEIVE?"Menerima file":"Uji kecepatan");
     homeResume.setVisibility(chosenFiles.isEmpty()?View.GONE:View.VISIBLE);
     addMore.setVisibility(uiMode==TransferEngine.SEND?View.VISIBLE:View.GONE);
+    openReceivedFolder.setVisibility(uiMode==TransferEngine.RECEIVE?View.VISIBLE:View.GONE);
     queuePanel.setVisibility(uiMode==TransferEngine.SEND||uiMode==TransferEngine.RECEIVE?View.VISIBLE:View.GONE);
     reconnect.setVisibility(!busy.get()?View.VISIBLE:View.GONE);
     pageScroll.post(()->pageScroll.scrollTo(0,0));
@@ -170,7 +172,7 @@ public class MainActivity extends Activity {
     pickFiles=action("↑\nKirim",BLUE,WHITE,120);pickFiles.setTextSize(23);pickFiles.setOnClickListener(v->pick(true));weight(actions,pickFiles,0);
     pickFolder=action("↓\nTerima",GREEN,WHITE,120);pickFolder.setTextSize(23);pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(homeScreen,actions,18);
     homeResume=action("Lanjutkan antrean tersimpan",PALE,BLUE,52);homeResume.setOnClickListener(v->{uiMode=TransferEngine.SEND;showChosenQueue();updateSelection();showScreen(CONNECT);});add(homeScreen,homeResume,12);
-    add(homeScreen,txt("ShareC 0.3.2  •  Offline  •  SHA-256",12,MUTED,false),18);
+    add(homeScreen,txt("ShareC 0.3.3  •  Offline  •  SHA-256",12,MUTED,false),18);
 
     connectScreen=column();pad(connectScreen,16);add(content,connectScreen,0);
     LinearLayout connection=panel(connectScreen,0);
@@ -196,6 +198,7 @@ public class MainActivity extends Activity {
     queueSummary=txt("",12,MUTED,false);add(transferCard,queueSummary,6);
     addMore=action("+ Tambah file",BLUE,WHITE,48);addMore.setOnClickListener(v->{if(uiMode==TransferEngine.SEND)startActivityForResult(new Intent(this,PickerActivity.class),104);});add(monitorScreen,addMore,12);
     queuePanel=panel(monitorScreen,12);add(queuePanel,txt("Antrean file",18,DARK,true),0);
+    openReceivedFolder=action("Buka folder ShareC",PALE,BLUE,48);openReceivedFolder.setOnClickListener(v->ReceivedActions.browse(this));add(monitorScreen,openReceivedFolder,12);
     reconnect=action("Hubungkan / lanjutkan antrean",BLUE,WHITE,50);reconnect.setOnClickListener(v->{connectStatus.setText("Hubungkan kedua perangkat untuk melanjutkan antrean.");showScreen(CONNECT);});add(monitorScreen,reconnect,12);
     Button cancel=action("Hentikan sesi",0xffffe9e9,0xffa62129,44);cancel.setOnClickListener(v->stop());add(monitorScreen,cancel,8);
     log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();updateSelection();showScreen(HOME);
@@ -240,7 +243,7 @@ public class MainActivity extends Activity {
     }catch(Exception e){chosenFiles.clear();chosenNames.clear();resetQueue();updateSelection();note("Saved queue could not be restored.");}
   }
   private void resetQueue(){queueId=UUID.randomUUID();shownBatch=null;queueActions.clear();completedRows.clear();clearQueueViews();}
-  private void clearQueueViews(){queueRows.clear();if(queuePanel!=null&&queuePanel.getChildCount()>1)queuePanel.removeViews(1,queuePanel.getChildCount()-1);}
+  private void clearQueueViews(){queueRows.clear();receivedLocators.clear();if(queuePanel!=null&&queuePanel.getChildCount()>1)queuePanel.removeViews(1,queuePanel.getChildCount()-1);}
   private void showChosenQueue(){
     clearQueueViews();shownBatch=queueId;
     for(int i=0;i<chosenFiles.size();i++){Uri u=chosenFiles.get(i);String n=chosenNames.get(u);if(n==null)n=u.getLastPathSegment();updateQueueRow(i,n==null?"File "+(i+1):n,0,-1,0,completedRows.contains(i)?"Selesai":queueActions.getOrDefault(i,ResumeEngine.GO)==ResumeEngine.PAUSE?"Dijeda":queueActions.getOrDefault(i,ResumeEngine.GO)==ResumeEngine.REMOVE?"Dibatalkan":"Antrean",true);}
@@ -265,6 +268,13 @@ public class MainActivity extends Activity {
         r.remove.setOnClickListener(v->{if(completedRows.contains(i))return;new AlertDialog.Builder(this).setTitle("Batalkan pengiriman file?").setMessage("File asli tidak dihapus. Bagian sementara di penerima dibersihkan saat sesi mencapai file ini.").setPositiveButton("Batalkan file",(d,w)->{queueActions.put(i,ResumeEngine.REMOVE);saveQueue();captured.speed.setText("Pembatalan diminta");captured.pause.setEnabled(false);captured.remove.setEnabled(false);}).setNegativeButton("Kembali",null).show();});
         weight(buttons,r.pause,0);weight(buttons,r.remove,8);add(card,buttons,8);
       }
+      if(!sender){
+        final QueueRow received=r;
+        r.open=action("Buka dengan",WHITE,BLUE,44);r.open.setVisibility(View.GONE);
+        r.open.setOnClickListener(v->{String loc=receivedLocators.get(i);if(loc==null||loc.isEmpty()){ReceivedActions.browse(this);return;}ReceivedActions.open(this,Uri.parse(loc),received.name.getText().toString(),false);});add(card,r.open,8);
+        r.openOther=action("Pilih aplikasi lain",WHITE,MUTED,42);r.openOther.setVisibility(View.GONE);
+        r.openOther.setOnClickListener(v->{String loc=receivedLocators.get(i);if(loc==null||loc.isEmpty()){ReceivedActions.browse(this);return;}ReceivedActions.open(this,Uri.parse(loc),received.name.getText().toString(),true);});add(card,r.openOther,4);
+      }
       queueRows.put(i,r);
     }
     if(r.pause!=null&&!sender){r.pause.setVisibility(View.GONE);r.remove.setVisibility(View.GONE);}
@@ -279,6 +289,7 @@ public class MainActivity extends Activity {
     if(action==ResumeEngine.REMOVE&&!state.equals("Dibatalkan")&&!state.equals("Selesai"))displayed="Pembatalan diminta";
     r.speed.setText(String.format(Locale.US,"%s • %.2f MB/s • %.1f%%",displayed,rate,pct));
     if(r.pause!=null){boolean active=!completedRows.contains(i)&&action!=ResumeEngine.REMOVE;r.pause.setEnabled(active);r.remove.setEnabled(active);r.pause.setText(action==ResumeEngine.PAUSE?"Lanjut":"Jeda");}
+    if(!sender&&r.open!=null){boolean finished="Selesai".equals(state);String loc=receivedLocators.get(i);boolean exact=loc!=null&&!loc.isEmpty();r.open.setVisibility(finished?View.VISIBLE:View.GONE);r.open.setText(exact?ReceivedActions.label(name):"Cari di folder ShareC");r.openOther.setVisibility(finished&&exact&&!name.toLowerCase(Locale.ROOT).endsWith(".apk")?View.VISIBLE:View.GONE);}
     summarizeQueue();
   }
   private void updateSelection(){
@@ -312,7 +323,7 @@ public class MainActivity extends Activity {
     new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();showScreen(CONNECT);}).setNegativeButton("Batal",null).show();
   }
   private void showTools(){
-    new AlertDialog.Builder(this).setTitle("ShareC 0.3.2").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+    new AlertDialog.Builder(this).setTitle("ShareC 0.3.3").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
       if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nHOST adalah perangkat yang mengendalikan kabel; ACCESSORY perangkat pasangannya. Arah kirim bebas. Setelah koneksi terputus, pilih kembali Mulai pada kedua perangkat dengan antrean yang sama.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
@@ -329,6 +340,7 @@ public class MainActivity extends Activity {
   }
   @Override protected void onActivityResult(int request,int result,Intent data){
     super.onActivityResult(request,result,data);
+    if(request==105){if(result==RESULT_OK&&data!=null&&data.getData()!=null){Uri selected=data.getData();String name=selected.getLastPathSegment();try(Cursor c=getContentResolver().query(selected,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}catch(Exception ignored){}ReceivedActions.open(this,selected,name==null?"File":name,false);}return;}
     if(result!=RESULT_OK||data==null||(busy.get()&&request!=104))return;
     if(request==104){
       ArrayList<String> sources=data.getStringArrayListExtra("sources"),names=data.getStringArrayListExtra("names");if(sources==null||names==null||sources.size()!=names.size())return;
@@ -368,6 +380,7 @@ public class MainActivity extends Activity {
     note("Protocol 4 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
     ResumeEngine.Monitor monitor=new ResumeEngine.Monitor(){
       public long action(int i){return queueActions.getOrDefault(i,ResumeEngine.GO);}
+      public void published(int i,String name,String locator){runOnUiThread(()->receivedLocators.put(i,locator==null?"":locator));}
       public void row(int i,String name,long done,long total,double rate,String state){runOnUiThread(()->updateQueueRow(i,name,done,total,rate,state,selected==TransferEngine.SEND));}
       public void log(String s){note(s);}
       public void check()throws IOException{if(cancelled||destroyed)throw new IOException("Cancelled");}
@@ -403,8 +416,7 @@ public class MainActivity extends Activity {
       if(Build.VERSION.SDK_INT<29)return legacyTarget(name,size);
       ContentValues values=new ContentValues();
       values.put(MediaStore.MediaColumns.DISPLAY_NAME,name);
-      String ext=MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name));String mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
-      values.put(MediaStore.MediaColumns.MIME_TYPE,mime==null?"application/octet-stream":mime);
+      values.put(MediaStore.MediaColumns.MIME_TYPE,ReceivedActions.mime(name));
       values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/ShareC/");
       values.put(MediaStore.MediaColumns.IS_PENDING,1);
       Uri doc=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
@@ -421,6 +433,7 @@ public class MainActivity extends Activity {
             if(getContentResolver().update(doc,publish,null,null)!=1)throw new IOException("Cannot publish verified file");
             note("Saved: Download/ShareC/"+name+" (system may rename duplicates)");
           }
+          public String locator(){return doc.toString();}
           public void abort(){try{close();}catch(Exception ignored){}try{getContentResolver().delete(doc,null,null);}catch(Exception e){note("Pending file cleanup failed");}}
         };
       }catch(Exception e){try{getContentResolver().delete(doc,null,null);}catch(Exception ignored){}throw new IOException("Destination open failed",e);}
@@ -434,12 +447,14 @@ public class MainActivity extends Activity {
       try{out=new BufferedOutputStream(new FileOutputStream(tmp),256*1024);}catch(IOException e){tmp.delete();throw e;}
       return new TransferEngine.Target(){
         private boolean closed;
+        private Uri savedUri;
+        public String locator(){return savedUri==null?"":savedUri.toString();}
         public OutputStream stream(){return out;}
         public void close()throws IOException{if(!closed){closed=true;out.close();}}
         public void commit()throws IOException{
           for(int i=0;i<10000;i++){
             File dest=new File(dir,i==0?name:i+"-"+name);
-            try{java.nio.file.Files.move(tmp.toPath(),dest.toPath());note("Saved: "+dest.getAbsolutePath());return;}
+            try{java.nio.file.Files.move(tmp.toPath(),dest.toPath());savedUri=LegacyReceivedProvider.uri(MainActivity.this,dest);note("Saved: "+dest.getAbsolutePath());return;}
             catch(java.nio.file.FileAlreadyExistsException exists){}
           }
           throw new IOException("Too many duplicate names");
