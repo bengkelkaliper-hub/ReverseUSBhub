@@ -41,7 +41,12 @@ public class MainActivity extends Activity {
   private int uiMode=TransferEngine.SEND;
   private Button primary,benchmarkButton,toolsButton;
   private TextView linkTitle,linkDetail,modeTitle,speedLine,amountLine,diagnosticView;
-  private LinearLayout transferCard;
+  private LinearLayout transferCard,queuePanel;
+  private UUID queueId=UUID.randomUUID(),shownBatch;
+  private final ConcurrentHashMap<Integer,Long> queueActions=new ConcurrentHashMap<>();
+  private final Map<Integer,QueueRow> queueRows=new LinkedHashMap<>();
+  private final Set<Integer> completedRows=new HashSet<>();
+  private final class QueueRow {TextView name,detail,speed;ProgressBar progress;Button pause,remove;long done,total;String state="Antrean";}
   private final Runnable linkPoll=new Runnable(){public void run(){if(!destroyed){refreshLink();mainHandler.postDelayed(this,1500);}}};
   private Spinner performance;
   private int sessionPerformance;
@@ -156,14 +161,56 @@ public class MainActivity extends Activity {
     bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgressTintList(ColorStateList.valueOf(BLUE));bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xffdce7f7));add(transferCard,bar,10);
     amountLine=txt("Belum ada transfer",12,MUTED,false);add(transferCard,amountLine,6);
     Button cancel=action("Batalkan sesi",0xffffe9e9,0xffa62129,44);cancel.setOnClickListener(v->stop());add(transferCard,cancel,12);
+    queuePanel=panel(body,14);add(queuePanel,txt("Antrean file",18,DARK,true),0);
     LinearLayout extras=panel(body,14);add(extras,txt("Performa",18,DARK,true),0);
     performance=new Spinner(this);ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Stable • kompatibilitas","Turbo • antrean 4","HyperTurbo • adaptif 4/8/16"});modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);performance.setAdapter(modes);add(extras,performance,8);
     add(extras,txt("Turbo/HyperTurbo eksperimental pada HOST. Gunakan Stable jika gagal.",12,MUTED,false),4);
     benchmarkButton=action("Uji kecepatan  ›",PALE,BLUE,46);benchmarkButton.setOnClickListener(v->showBenchmark());add(extras,benchmarkButton,12);
     Button diagnostics=action("Aktivitas & log  ›",PALE,BLUE,46);diagnostics.setOnClickListener(v->showLogs());add(extras,diagnostics,8);
-    TextView foot=txt("ShareC 0.3.0   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
+    TextView foot=txt("ShareC 0.3.1   •   Offline   •   SHA-256",12,MUTED,false);foot.setGravity(Gravity.CENTER);add(body,foot,18);
     log=new TextView(this);log.setTextIsSelectable(true);setContentView(root);root.requestApplyInsets();
     updateSelection();
+  }
+  private void resetQueue(){queueId=UUID.randomUUID();shownBatch=null;queueActions.clear();completedRows.clear();clearQueueViews();}
+  private void clearQueueViews(){queueRows.clear();if(queuePanel!=null&&queuePanel.getChildCount()>1)queuePanel.removeViews(1,queuePanel.getChildCount()-1);}
+  private void showChosenQueue(){
+    clearQueueViews();shownBatch=queueId;
+    for(int i=0;i<chosenFiles.size();i++){Uri u=chosenFiles.get(i);String n=chosenNames.get(u);if(n==null)n=u.getLastPathSegment();updateQueueRow(i,n==null?"File "+(i+1):n,0,-1,0,"Antrean",true);}
+  }
+  private void updateQueueRow(int i,String name,long done,long total,double rate,String state,boolean sender){
+    if(destroyed)return;
+    QueueRow r=queueRows.get(i);
+    if(r==null){
+      r=new QueueRow();LinearLayout card=column();card.setBackground(rounded(PALE,14));pad(card,12);add(queuePanel,card,8);
+      r.name=txt(name,15,DARK,true);r.name.setMaxLines(2);r.name.setEllipsize(TextUtils.TruncateAt.END);add(card,r.name,0);
+      r.detail=txt("",12,MUTED,false);add(card,r.detail,4);
+      r.progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);r.progress.setMax(1000);r.progress.setProgressTintList(ColorStateList.valueOf(BLUE));add(card,r.progress,6);
+      r.speed=txt("",13,BLUE,true);add(card,r.speed,5);
+      if(sender){
+        LinearLayout buttons=row();r.pause=action("Jeda",WHITE,BLUE,42);r.remove=action("Hapus",0xffffe9e9,0xffa62129,42);
+        final QueueRow captured=r;
+        r.pause.setOnClickListener(v->{long a=queueActions.getOrDefault(i,ResumeEngine.GO);if(a==ResumeEngine.REMOVE||completedRows.contains(i))return;
+          queueActions.put(i,a==ResumeEngine.PAUSE?ResumeEngine.GO:ResumeEngine.PAUSE);
+          captured.pause.setText(a==ResumeEngine.PAUSE?"Jeda":"Lanjut");
+          captured.speed.setText(a==ResumeEngine.PAUSE?(busy.get()?"Lanjut pada giliran berikutnya":"Siap dilanjutkan • tekan Mulai"):(busy.get()?"Menunggu checkpoint untuk jeda":"Dijeda"));
+        });
+        r.remove.setOnClickListener(v->{if(completedRows.contains(i))return;new AlertDialog.Builder(this).setTitle("Batalkan pengiriman file?").setMessage("File asli tidak dihapus. Bagian sementara di penerima dibersihkan saat sesi mencapai file ini.").setPositiveButton("Batalkan file",(d,w)->{queueActions.put(i,ResumeEngine.REMOVE);captured.speed.setText("Pembatalan diminta");captured.pause.setEnabled(false);captured.remove.setEnabled(false);}).setNegativeButton("Kembali",null).show();});
+        weight(buttons,r.pause,0);weight(buttons,r.remove,8);add(card,buttons,8);
+      }
+      queueRows.put(i,r);
+    }
+    if(r.pause!=null&&!sender){r.pause.setVisibility(View.GONE);r.remove.setVisibility(View.GONE);}
+    r.name.setText(name);if(done>=0)r.done=done;if(total>=0)r.total=total;r.state=state;
+    if(sender&&state.equals("Selesai"))completedRows.add(i);
+    long action=sender?queueActions.getOrDefault(i,ResumeEngine.GO):ResumeEngine.GO;
+    if(sender&&completedRows.contains(i)&&!state.equals("Selesai")&&done<0)return;
+    r.detail.setText(amount(r.done)+" / "+(total<0?"—":amount(total)));
+    double pct=total>0?Math.min(100,r.done*100.0/total):state.equals("Selesai")?100:0;
+    r.progress.setProgress((int)(pct*10));String displayed=state;
+    if(action==ResumeEngine.PAUSE&&!state.equals("Selesai")&&!state.equals("Dijeda"))displayed="Jeda diminta";
+    if(action==ResumeEngine.REMOVE&&!state.equals("Dibatalkan")&&!state.equals("Selesai"))displayed="Pembatalan diminta";
+    r.speed.setText(String.format(Locale.US,"%s • %.2f MB/s • %.1f%%",displayed,rate,pct));
+    if(r.pause!=null){boolean active=!completedRows.contains(i)&&action!=ResumeEngine.REMOVE;r.pause.setEnabled(active);r.remove.setEnabled(active);r.pause.setText(action==ResumeEngine.PAUSE?"Lanjut":"Jeda");}
   }
   private void updateSelection(){
     if(uiMode==TransferEngine.SEND){modeTitle.setText("Kirim file");selection.setText(chosenFiles.isEmpty()?"Pilih file untuk dikirim.":chosenFiles.size()+" file dipilih • siap dikirim");}
@@ -195,8 +242,8 @@ public class MainActivity extends Activity {
     new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();}).setNegativeButton("Batal",null).show();
   }
   private void showTools(){
-    new AlertDialog.Builder(this).setTitle("USBData 0.2.2").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
-      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nUntuk konfigurasi Goobox: tablet HOST, HP ACCESSORY. Arah kirim tidak bergantung pada peran USB.").setPositiveButton("OK",null).show();
+    new AlertDialog.Builder(this).setTitle("ShareC 0.3.1").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+      if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nHOST adalah perangkat yang mengendalikan kabel; ACCESSORY perangkat pasangannya. Arah kirim bebas. Setelah koneksi terputus, pilih kembali Mulai pada kedua perangkat dengan antrean yang sama.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
   private void showLogs(){
@@ -216,15 +263,15 @@ public class MainActivity extends Activity {
     if(request==102){
       ArrayList<String> sources=data.getStringArrayListExtra("sources"),names=data.getStringArrayListExtra("names");
       if(sources==null||names==null||sources.size()!=names.size()||sources.isEmpty()||sources.size()>TransferEngine.MAX_FILES)return;
-      chosenFiles.clear();chosenNames.clear();
+      chosenFiles.clear();chosenNames.clear();resetQueue();
       for(int j=0;j<sources.size();j++){Uri u=Uri.parse(sources.get(j));if(!"content".equals(u.getScheme())&&!"file".equals(u.getScheme()))continue;chosenFiles.add(u);chosenNames.put(u,names.get(j));}
-      uiMode=TransferEngine.SEND;
+      uiMode=TransferEngine.SEND;showChosenQueue();
     }else if(request==100){
       LinkedHashSet<Uri> list=new LinkedHashSet<>();
       if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)list.add(data.getClipData().getItemAt(i).getUri());
       else if(data.getData()!=null)list.add(data.getData());
       if(list.size()>TransferEngine.MAX_FILES){note("Select at most 100 files");return;}
-      chosenFiles.clear();chosenNames.clear();chosenFiles.addAll(list);uiMode=TransferEngine.SEND;
+      chosenFiles.clear();chosenNames.clear();resetQueue();chosenFiles.addAll(list);uiMode=TransferEngine.SEND;showChosenQueue();
     }else if(request==101&&data.getData()!=null){folder=data.getData();uiMode=TransferEngine.RECEIVE;}
     updateSelection();
   }
@@ -241,8 +288,11 @@ public class MainActivity extends Activity {
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
     touch();final int selected=TransferEngine.negotiate(pipe,isHost,sessionMode);
+    if(selected==TransferEngine.RECEIVE)runOnUiThread(()->{clearQueueViews();completedRows.clear();});
     note("Protocol 3 negotiation OK; mode="+selected+"; turbo="+(isHost&&sessionTurbo));
-    TransferEngine.Monitor monitor=new TransferEngine.Monitor(){
+    ResumeEngine.Monitor monitor=new ResumeEngine.Monitor(){
+      public long action(int i){return queueActions.getOrDefault(i,ResumeEngine.GO);}
+      public void row(int i,String name,long done,long total,double rate,String state){runOnUiThread(()->updateQueueRow(i,name,done,total,rate,state,selected==TransferEngine.SEND));}
       public void log(String s){note(s);}
       public void check()throws IOException{if(cancelled||destroyed)throw new IOException("Cancelled");}
       public void progress(String name,long done,long total,long start){
@@ -253,7 +303,8 @@ public class MainActivity extends Activity {
     };
     if(selected==TransferEngine.BASELINE)benchmark(isHost,pipe);
     else if(selected==TransferEngine.FAST)TransferEngine.fast(pipe,isHost,monitor);
-    else TransferEngine.files(pipe,selected,new AndroidStorage(),monitor);
+    else if(selected==TransferEngine.SEND)ResumeEngine.send(pipe,new AndroidStorage(),queueId,monitor);
+    else{File root=getExternalFilesDir("ShareC-resume");if(root==null)root=new File(getFilesDir(),"ShareC-resume");ResumeEngine.receive(pipe,new AndroidStorage(),root,monitor);}
   }
   private final class AndroidStorage implements TransferEngine.Storage{
     public int count(){return sessionFiles.size();}
@@ -329,7 +380,7 @@ public class MainActivity extends Activity {
     else if(s.startsWith("Accessory ready"))progress.setText("Menunggu HOST memulai sesi");
     else if(s.startsWith("Protocol 3 negotiation OK"))progress.setText("Terhubung • sesi berlangsung");
     else if(s.startsWith("PASS:")){progress.setText("Selesai • SHA-256 terverifikasi");bar.setProgress(1000);if(sessionMode==TransferEngine.BASELINE)amountLine.setText("Benchmark dua arah selesai");}
-    else if(s.startsWith("ERROR:")||s.startsWith("Cancelled:")||s.startsWith("Cancel requested"))progress.setText(s.startsWith("ERROR:")?"Transfer gagal • buka log":"Sesi dibatalkan");
+    else if(s.startsWith("ERROR:")||s.startsWith("Cancelled:")||s.startsWith("Cancel requested"))progress.setText(s.startsWith("ERROR:")?"Terputus • sambungkan lagi untuk lanjut":"Sesi dihentikan • checkpoint disimpan");
     else if(s.startsWith("No host-visible")||s.startsWith("No unique AOA")||s.startsWith("Expected exactly one")||s.startsWith("USB permission callback"))progress.setText(s);
   });}
   private PendingIntent permission(){return PendingIntent.getBroadcast(this,0,new Intent(PERM).setPackage(getPackageName()),(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));}
@@ -337,7 +388,7 @@ public class MainActivity extends Activity {
   private void start(String name,Task t){
     if(!busy.compareAndSet(false,true)){note("Session already active");return;}cancelled=false;mode=name;touch();
     runOnUiThread(()->{controls(false);bar.setProgress(0);progress.setText("Menghubungkan…");speedLine.setText("— MB/s");amountLine.setText("Menyiapkan sesi");});
-    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reset both sessions: unplug cable, reconnect, repeat handshake before retry.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{if(!destroyed)controls(true);});}});
+    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reconnect both devices and start the SAME queue to resume verified checkpoints.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{if(!destroyed)controls(true);});}});
   }
   interface Task {void run() throws Exception;}
   private boolean aoa(UsbDevice d){return d.getVendorId()==0x18d1&&(d.getProductId()==0x2d00||d.getProductId()==0x2d01);}
@@ -350,7 +401,7 @@ public class MainActivity extends Activity {
       if(cl==6&&sub==1&&pr==1)mtp=true;
       if(cl==255&&sub==66&&pr==1)adb=true;
     }
-    return !storage&&(mtp&&adb || (d.getVendorId()==0x2717&&mtp));
+    return !storage&&mtp;
   }
   private void scanHost(){
     if(busy.get()||!prepare())return;mode="host";
@@ -402,7 +453,7 @@ public class MainActivity extends Activity {
   }
   private void bulk(UsbDeviceConnection c,UsbEndpoint ep,byte[] b)throws IOException{
     int offset=0,zeros=0;
-    long deadline=SystemClock.elapsedRealtime()+15000;
+    long deadline=SystemClock.elapsedRealtime()+((sessionMode==TransferEngine.SEND||sessionMode==TransferEngine.RECEIVE)&&b.length==TransferEngine.CONTROL?600000:15000);
     while(offset<b.length){
       if(cancelled)throw new IOException("cancelled");
       int remaining=(int)(deadline-SystemClock.elapsedRealtime());
@@ -475,7 +526,7 @@ public class MainActivity extends Activity {
       note("Accessory ready — waiting for HOST benchmark");
       final Runnable timeout=new Runnable(){public void run(){
         if(!busy.get()||cancelled)return;
-        if(SystemClock.elapsedRealtime()-lastIo>120000){note("Accessory idle watchdog: 120 seconds");stop();}
+        if(SystemClock.elapsedRealtime()-lastIo>((sessionMode==TransferEngine.SEND||sessionMode==TransferEngine.RECEIVE)?600000:120000)){note("Accessory idle watchdog");stop();}
         else mainHandler.postDelayed(this,5000);
       }};mainHandler.postDelayed(timeout,5000);
       try{runProtocol(false,new TransferEngine.Wire(){
