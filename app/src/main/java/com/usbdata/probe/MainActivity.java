@@ -75,6 +75,12 @@ public class MainActivity extends Activity {
   private TextView discoverStatus,radar,hotspotInfo;
   private Button hotspotButton,joinButton,directButton,manualButton;
   private boolean manualMode,discovering,directMode;
+  private boolean scanningQr;
+  private volatile boolean lanTimedOut;
+  private HotspotCode hotspotQr,pendingQr;
+  private ImageView hotspotQrView;
+  private Button scanQr;
+  private final Runnable fallbackTimer=()->smartFallback();
   private int radarPhase;
   private final Map<String,View> peerButtons=new LinkedHashMap<>();
   private final Runnable radarTick=new Runnable(){public void run(){if(destroyed||!discovering)return;radar.setText(new String[]{"◉  ·  ·","·  ◉  ·","·  ·  ◉"}[radarPhase++%3]);mainHandler.postDelayed(this,450);}};
@@ -198,7 +204,7 @@ public class MainActivity extends Activity {
     pickFolder=action("↓\nTerima",GREEN,WHITE,120);pickFolder.setTextSize(23);pickFolder.setOnClickListener(v->pick(false));weight(actions,pickFolder,10);add(homeScreen,actions,18);
     homeResume=action("Lanjutkan antrean tersimpan",PALE,BLUE,52);homeResume.setOnClickListener(v->{uiMode=TransferEngine.SEND;showChosenQueue();updateSelection();showScreen(CONNECT);});add(homeScreen,homeResume,12);
     Button history=action("Riwayat transfer",PALE,BLUE,48);history.setOnClickListener(v->showHistory());add(homeScreen,history,10);
-    add(homeScreen,txt("ShareC 0.5.0  •  Offline  •  SHA-256",12,MUTED,false),18);
+    add(homeScreen,txt("ShareC 0.7.0  •  Offline  •  SHA-256",12,MUTED,false),18);
 
     connectScreen=column();pad(connectScreen,16);add(content,connectScreen,0);
     LinearLayout connection=panel(connectScreen,0);
@@ -226,6 +232,8 @@ public class MainActivity extends Activity {
     networkSettings=action("Pengaturan Wi-Fi",PALE,BLUE,44);networkSettings.setOnClickListener(v->{try{startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS));}catch(Exception e){Toast.makeText(this,"Buka pengaturan Wi-Fi secara manual",Toast.LENGTH_LONG).show();}});add(wirelessOptions,networkSettings,10);
     hotspotButton=action("Buat hotspot lokal",PALE,BLUE,44);hotspotButton.setOnClickListener(v->networkAction(1));add(wirelessOptions,hotspotButton,8);
     hotspotInfo=txt("",13,DARK,false);hotspotInfo.setTextIsSelectable(true);add(wirelessOptions,hotspotInfo,4);
+    hotspotQrView=new ImageView(this);hotspotQrView.setContentDescription("QR hotspot lokal ShareC");hotspotQrView.setScaleType(ImageView.ScaleType.FIT_CENTER);hotspotQrView.setVisibility(View.GONE);wirelessOptions.addView(hotspotQrView,new LinearLayout.LayoutParams(-1,dp(220)));
+    scanQr=action("Pindai QR hotspot",PALE,BLUE,48);scanQr.setOnClickListener(v->{if(!busy.get()){closeDiscovery();autoStarted=true;scanningQr=true;new com.google.zxing.integration.android.IntentIntegrator(this).setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE_TYPES).setPrompt("Pindai QR hotspot dari ShareC").setBeepEnabled(false).setOrientationLocked(false).initiateScan();}});add(wirelessOptions,scanQr,8);
     joinButton=action("Gabung hotspot ShareC",PALE,BLUE,44);joinButton.setOnClickListener(v->networkAction(2));add(wirelessOptions,joinButton,8);
     directButton=action("Wi-Fi Direct (eksperimental)",PALE,BLUE,44);directButton.setOnClickListener(v->networkAction(3));add(wirelessOptions,directButton,8);
     manualButton=action("Pairing manual (cadangan)",PALE,MUTED,44);manualButton.setOnClickListener(v->{if(busy.get()){Toast.makeText(this,"Batalkan menunggu dulu",0).show();return;}manualMode=!manualMode;closeDiscovery();updateConnectionUi();if(!manualMode)maybeAutoDiscover();});add(wirelessOptions,manualButton,8);
@@ -368,20 +376,21 @@ public class MainActivity extends Activity {
   private String deviceName(){return Build.MANUFACTURER+" "+Build.MODEL;}
   private void closeDiscovery(){
     if(discovery!=null){discovery.close();discovery=null;}
-    discovering=false;mainHandler.removeCallbacks(radarTick);
+    discovering=false;mainHandler.removeCallbacks(radarTick);mainHandler.removeCallbacks(fallbackTimer);
     if(peerList!=null){peerList.removeAllViews();peerButtons.clear();}
   }
   private void closeLocalNetwork(){
     closeDiscovery();if(localNetwork!=null){localNetwork.close();localNetwork=null;}
-    directMode=false;if(hotspotInfo!=null)hotspotInfo.setText("");
+    directMode=false;hotspotQr=null;if(hotspotInfo!=null)hotspotInfo.setText("");if(hotspotQrView!=null){hotspotQrView.setImageDrawable(null);hotspotQrView.setVisibility(View.GONE);}
   }
   private void beginRadar(){discovering=true;mainHandler.removeCallbacks(radarTick);mainHandler.post(radarTick);}
   private void maybeAutoDiscover(){
-    if(destroyed||busy.get()||currentScreen!=CONNECT||!isWireless()||manualMode||autoStarted||(uiMode!=TransferEngine.SEND&&uiMode!=TransferEngine.RECEIVE))return;
+    if(destroyed||scanningQr||busy.get()||currentScreen!=CONNECT||!isWireless()||manualMode||autoStarted||(uiMode!=TransferEngine.SEND&&uiMode!=TransferEngine.RECEIVE))return;
     autoStarted=true;startAutoDiscovery();
   }
   private void startAutoDiscovery(){
     if(busy.get()||currentScreen!=CONNECT||!isWireless()||manualMode)return;
+    if(directMode)closeLocalNetwork();
     if(uiMode!=TransferEngine.SEND&&uiMode!=TransferEngine.RECEIVE)return;
     closeDiscovery();autoStarted=true;
     if(uiMode==TransferEngine.RECEIVE){if(!prepare())return;listenAuto();return;}
@@ -394,20 +403,29 @@ public class MainActivity extends Activity {
       }}
       public void lost(String id){View p=peerButtons.remove(id);if(p!=null)peerList.removeView(p);discoverStatus.setText(peerButtons.isEmpty()?"Mencari penerima ShareC…":peerButtons.size()+" perangkat ditemukan");}
     });discovery.search();
+    if(localNetwork==null)mainHandler.postDelayed(fallbackTimer,18000);
+  }
+  private void smartFallback(){
+    if(destroyed||busy.get()||currentScreen!=CONNECT||!isWireless()||manualMode||directMode||localNetwork!=null||!peerButtons.isEmpty())return;
+    if(!getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)){discoverStatus.setText("Wi-Fi Direct tidak didukung. Buat hotspot atau pindai QR.");return;}
+    discoverStatus.setText("Belum menemukan pasangan LAN. Mencoba Wi-Fi Direct…");networkAction(3);
   }
   private void listenAuto(){
-    try{if(localAddresses().isEmpty()){discoverStatus.setText("Belum ada jaringan lokal. Buat hotspot atau gunakan Wi-Fi Direct.");return;}}
+    try{if(localAddresses().isEmpty()){discoverStatus.setText("Belum ada jaringan lokal. Mencoba Wi-Fi Direct…");smartFallback();return;}}
     catch(IOException e){discoverStatus.setText("Tidak dapat membaca jaringan.");return;}
+    final boolean tryFallback=localNetwork==null&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT);
+    lanTimedOut=false;
     start("wireless",()->{
       try(ServerSocket server=new ServerSocket()){
-        active=server;if(cancelled)throw new IOException("Cancelled");server.bind(new InetSocketAddress(0),1);server.setSoTimeout(120000);
+        active=server;if(cancelled)throw new IOException("Cancelled");server.bind(new InetSocketAddress(0),1);server.setSoTimeout(tryFallback?25000:120000);
         runOnUiThread(()->{if(!destroyed&&!cancelled&&busy.get()){
           beginRadar();discoverStatus.setText("Menunggu permintaan transfer…");
           discovery=new LocalDiscovery(this,new LocalDiscovery.Listener(){
             public void status(String msg){discoverStatus.setText(msg);}public void peer(String id,String n,InetAddress a,int p,android.net.Network network){}public void lost(String id){}
-          });discovery.advertise(deviceName(),server.getLocalPort());connectStatus.setText("Penerima terlihat selama 2 menit. Tunggu permintaan.");
+          });discovery.advertise(deviceName(),server.getLocalPort());connectStatus.setText(tryFallback?"Menunggu pengirim di LAN, lalu Wi-Fi Direct bila belum ditemukan.":"Penerima terlihat selama 2 menit. Tunggu permintaan.");
         }});
-        try(Socket socket=server.accept()){
+        Socket accepted;try{accepted=server.accept();}catch(java.net.SocketTimeoutException timeout){if(tryFallback&&!cancelled){lanTimedOut=true;return;}throw timeout;}
+        try(Socket socket=accepted){
           active=socket;server.close();if(cancelled)throw new IOException("Cancelled");
           if(!socket.getInetAddress().isSiteLocalAddress()||!localAddresses().contains(socket.getLocalAddress().getHostAddress()))throw new IOException("Non-local network refused");
           runOnUiThread(()->{closeDiscovery();connectStatus.setText("Memverifikasi perangkat…");});
@@ -477,18 +495,26 @@ public class MainActivity extends Activity {
   private LocalNetwork ensureLocalNetwork(){
     if(localNetwork==null)localNetwork=new LocalNetwork(this,new LocalNetwork.Events(){
       public void status(String msg){discoverStatus.setText(msg);}
-      public void hotspot(String ssid,String pass){hotspotInfo.setText("SSID: "+ssid+"\nSandi Wi-Fi: "+pass+"\nSambungkan perangkat lain via Wi-Fi.");mainHandler.postDelayed(()->{if(!busy.get()&&currentScreen==CONNECT&&!manualMode&&isWireless()){autoStarted=false;maybeAutoDiscover();}},1500);}
+      public void hotspot(String ssid,String pass,boolean wpa3){hotspotInfo.setText("SSID: "+ssid+"\nPindai QR di perangkat lain. Jangan bagikan QR ke orang asing.");try{hotspotQr=new HotspotCode(ssid,pass,wpa3);renderHotspotQr(hotspotQr);}catch(Exception e){hotspotInfo.setText("SSID: "+ssid+"\nQR tidak tersedia. Gunakan pengaturan Wi-Fi.");}mainHandler.postDelayed(()->{if(!busy.get()&&currentScreen==CONNECT&&!manualMode&&isWireless()){autoStarted=false;maybeAutoDiscover();}},1500);}
       public void connected(){if(!busy.get()&&currentScreen==CONNECT&&isWireless()&&!manualMode){directMode=false;startAutoDiscovery();}}
       public void directConnected(boolean owner,InetAddress address){if(directMode&&!busy.get()&&currentScreen==CONNECT&&isWireless()&&!manualMode){directMode=false;startDirectTransport(owner,address);}}
       public void directPeer(String name,String addr){if(directMode&&!busy.get()&&!peerButtons.containsKey(addr)){Button p=action(name+" • Direct ›",PALE,BLUE,52);p.setOnClickListener(v->{if(localNetwork!=null)localNetwork.connectDirect(addr);});add(peerList,p,6);peerButtons.put(addr,p);}}
     });return localNetwork;
   }
+  private void renderHotspotQr(HotspotCode code)throws Exception{
+    com.google.zxing.common.BitMatrix matrix=new com.google.zxing.qrcode.QRCodeWriter().encode(code.encode(),com.google.zxing.BarcodeFormat.QR_CODE,512,512);
+    int w=matrix.getWidth(),h=matrix.getHeight();int[] pixels=new int[w*h];
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++)pixels[y*w+x]=matrix.get(x,y)?Color.BLACK:Color.WHITE;
+    android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(pixels,w,h,android.graphics.Bitmap.Config.ARGB_8888);
+    hotspotQrView.setImageBitmap(bitmap);hotspotQrView.setVisibility(View.VISIBLE);
+  }
   private int pendingNetworkAction;
   private void networkAction(int action){
     if(busy.get()){Toast.makeText(this,"Batalkan sesi menunggu terlebih dahulu.",0).show();return;}
-    if(action==2&&Build.VERSION.SDK_INT<29){networkSettings.performClick();return;}
+    if((action==2||action==4)&&Build.VERSION.SDK_INT<29){networkSettings.performClick();return;}
     String permission=Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":android.Manifest.permission.ACCESS_FINE_LOCATION;
     if(checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED){pendingNetworkAction=action;requestPermissions(new String[]{permission},106);return;}
+    if(action==4){HotspotCode code=pendingQr;pendingQr=null;if(code!=null){closeLocalNetwork();ensureLocalNetwork().join(code.ssid,code.password,code.wpa3);}return;}
     if(action==1){closeLocalNetwork();ensureLocalNetwork().createHotspot();}
     else if(action==2){
       LinearLayout fields=column();pad(fields,16);EditText ssid=new EditText(this),pass=new EditText(this);ssid.setHint("SSID hotspot");ssid.setSingleLine(true);pass.setHint("Sandi Wi-Fi");pass.setSingleLine(true);pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);add(fields,ssid,0);add(fields,pass,8);
@@ -497,7 +523,7 @@ public class MainActivity extends Activity {
   }
   @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
     super.onRequestPermissionsResult(request,permissions,results);
-    if(request==106){int a=pendingNetworkAction;pendingNetworkAction=0;if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)networkAction(a);else discoverStatus.setText("Izin jaringan sekitar ditolak. Gunakan Wi-Fi biasa.");}
+    if(request==106){int a=pendingNetworkAction;pendingNetworkAction=0;if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)networkAction(a);else{pendingQr=null;discoverStatus.setText("Izin jaringan sekitar ditolak. Gunakan Wi-Fi biasa.");}}
     else if(request==103&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED){autoStarted=false;maybeAutoDiscover();}
   }
   private final Set<String> historyRecorded=new HashSet<>();
@@ -601,7 +627,7 @@ public class MainActivity extends Activity {
     new AlertDialog.Builder(this).setTitle("Uji kecepatan USB").setItems(new String[]{"Baseline • 8 MiB","Fast • 64 MiB"},(d,w)->{uiMode=w==0?TransferEngine.BASELINE:TransferEngine.FAST;updateSelection();showScreen(CONNECT);}).setNegativeButton("Batal",null).show();
   }
   private void showTools(){
-    new AlertDialog.Builder(this).setTitle("ShareC 0.5.0").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
+    new AlertDialog.Builder(this).setTitle("ShareC 0.7.0").setItems(new String[]{"Aktivitas & diagnostik","Panduan koneksi"},(d,w)->{
       if(w==0)showLogs();else new AlertDialog.Builder(this).setTitle("Panduan koneksi").setMessage("1. Pilih Kirim dan file pada pengirim.\n2. Pilih Terima; file masuk ke Download/ShareC.\nWireless: hubungkan kedua HP ke Wi-Fi/hotspot yang sama. Penerima membuat kode pairing, pengirim memasukkan kode lalu Hubungkan.\nUSB:\n3. Mulai pada HOST untuk handshake.\n4. Mulai pada ACCESSORY, lalu mulai kembali pada HOST.\nHOST adalah perangkat yang mengendalikan kabel; ACCESSORY perangkat pasangannya. Arah kirim bebas. Setelah koneksi terputus, pilih kembali Mulai pada kedua perangkat dengan antrean yang sama.").setPositiveButton("OK",null).show();
     }).setNegativeButton("Tutup",null).show();
   }
@@ -618,6 +644,8 @@ public class MainActivity extends Activity {
   }
   @Override protected void onActivityResult(int request,int result,Intent data){
     super.onActivityResult(request,result,data);
+    com.google.zxing.integration.android.IntentResult qr=com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(request,result,data);
+    if(qr!=null){scanningQr=false;if(qr.getContents()!=null&&!busy.get()&&currentScreen==CONNECT&&isWireless()){try{HotspotCode code=HotspotCode.parse(qr.getContents());new AlertDialog.Builder(this).setTitle("Gabung hotspot ShareC?").setMessage("Jaringan: "+code.ssid+"\nAndroid akan meminta persetujuan koneksi.").setPositiveButton("Hubungkan",(d,w)->{pendingQr=code;networkAction(4);}).setNegativeButton("Batal",(d,w)->{autoStarted=false;maybeAutoDiscover();}).show();}catch(IOException e){Toast.makeText(this,"QR hotspot ShareC tidak valid",Toast.LENGTH_LONG).show();autoStarted=false;maybeAutoDiscover();}}else{autoStarted=false;maybeAutoDiscover();}return;}
     if(request==105){if(result==RESULT_OK&&data!=null&&data.getData()!=null){Uri selected=data.getData();String name=selected.getLastPathSegment();try(Cursor c=getContentResolver().query(selected,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}catch(Exception ignored){}ReceivedActions.open(this,selected,name==null?"File":name,false);}return;}
     if(result!=RESULT_OK||data==null||(busy.get()&&request!=104))return;
     if(request==104){
@@ -647,7 +675,7 @@ public class MainActivity extends Activity {
     return true;
   }
   private void controls(boolean enabled){
-    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);performance.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);transport.setEnabled(enabled);pairingInput.setEnabled(enabled);networkSettings.setEnabled(enabled);hotspotButton.setEnabled(enabled);joinButton.setEnabled(enabled);directButton.setEnabled(enabled);manualButton.setEnabled(enabled);stopWaiting.setVisibility(!enabled&&isWireless()?View.VISIBLE:View.GONE);if(enabled){closeDiscovery();autoStarted=false;visiblePairing="";copyPairing.setEnabled(false);pairingDisplay.setText("Tekan Siap menerima untuk membuat kode baru.");}
+    host.setEnabled(enabled);receiver.setEnabled(enabled);primary.setEnabled(enabled);benchmarkButton.setEnabled(enabled);performance.setEnabled(enabled);pickFiles.setEnabled(enabled);pickFolder.setEnabled(enabled);transport.setEnabled(enabled);pairingInput.setEnabled(enabled);networkSettings.setEnabled(enabled);hotspotButton.setEnabled(enabled);joinButton.setEnabled(enabled);directButton.setEnabled(enabled);manualButton.setEnabled(enabled);scanQr.setEnabled(enabled);stopWaiting.setVisibility(!enabled&&isWireless()?View.VISIBLE:View.GONE);if(enabled){closeDiscovery();autoStarted=false;visiblePairing="";copyPairing.setEnabled(false);pairingDisplay.setText("Tekan Siap menerima untuk membuat kode baru.");}
   }
   private void touch(){lastIo=SystemClock.elapsedRealtime();}
   private void runProtocol(boolean isHost,TransferEngine.Wire pipe)throws Exception{
@@ -758,7 +786,7 @@ public class MainActivity extends Activity {
   private void start(String name,Task t){
     if(!busy.compareAndSet(false,true)){note("Session already active");return;}cancelled=false;negotiated=false;mode=name;touch();
     runOnUiThread(()->{controls(false);connectStatus.setText("Menghubungkan…");reconnect.setVisibility(View.GONE);speedLine.setText("0.00 MB/s");});
-    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reconnect both devices and start the SAME queue to resume verified checkpoints.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{if(!destroyed){controls(true);reconnect.setVisibility(View.VISIBLE);speedLine.setText("0.00 MB/s");if(negotiated){for(QueueRow r:queueRows.values()){r.rate=0;if("Mengirim".equals(r.state)||"Menerima".equals(r.state)||"Melanjutkan".equals(r.state)){r.state="Terhenti";r.speed.setText("Terhenti • lanjutkan antrean");}}summarizeQueue();}}});}});
+    worker.execute(()->{try{t.run();}catch(Exception e){note((cancelled?"Cancelled: ":"ERROR: ")+e);note("Reconnect both devices and start the SAME queue to resume verified checkpoints.");}finally{Closeable c=active;active=null;if(c!=null)try{c.close();}catch(Exception ignored){}busy.set(false);runOnUiThread(()->{if(!destroyed){controls(true);if(lanTimedOut&&!cancelled){lanTimedOut=false;mainHandler.post(()->smartFallback());}reconnect.setVisibility(View.VISIBLE);speedLine.setText("0.00 MB/s");if(negotiated){for(QueueRow r:queueRows.values()){r.rate=0;if("Mengirim".equals(r.state)||"Menerima".equals(r.state)||"Melanjutkan".equals(r.state)){r.state="Terhenti";r.speed.setText("Terhenti • lanjutkan antrean");}}summarizeQueue();}}});}});
   }
   interface Task {void run() throws Exception;}
   private boolean aoa(UsbDevice d){return d.getVendorId()==0x18d1&&(d.getProductId()==0x2d00||d.getProductId()==0x2d01);}
@@ -944,7 +972,7 @@ public class MainActivity extends Activity {
     }
     note("PASS: bidirectional "+(BLOCK*COUNT)+" bytes per direction; deterministic payload and receiver SHA-256 ACK. Not a file-transfer test.");
   }
-  @Override protected void onStop(){super.onStop();if(!busy.get()&&currentScreen==CONNECT&&!directMode){closeDiscovery();autoStarted=false;}}
+  @Override protected void onStop(){super.onStop();if(!busy.get()&&currentScreen==CONNECT&&!directMode&&!scanningQr){closeDiscovery();autoStarted=false;}}
   @Override protected void onResume(){super.onResume();if(currentScreen==CONNECT&&!directMode)mainHandler.post(()->maybeAutoDiscover());}
   @Override protected void onDestroy(){destroyed=true;mainHandler.removeCallbacks(linkPoll);stop();closeLocalNetwork();unregisterReceiver(events);worker.shutdownNow();super.onDestroy();}
 }
