@@ -17,6 +17,7 @@ final class TransferEngine {
         void send(byte[] data)throws IOException;
         void recv(byte[] data)throws IOException;
         default int window(){return DEPTH;}
+        default int checkpointBytes(){return FRAME*256;}
         default void batch(byte[][] data,int count,boolean tx)throws IOException {
             for(int i=0;i<count;i++){if(tx)send(data[i]);else recv(data[i]);}
         }
