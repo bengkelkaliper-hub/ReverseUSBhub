@@ -8,7 +8,8 @@ class ResumeEngineTest{
  static final byte[][] DATA={new byte[70000],new byte[ResumeEngine.CHUNK*2+19],new byte[16000]};
  static final UUID ID=UUID.randomUUID();
  static class Link implements TransferEngine.Wire{
-  final InputStream in;final OutputStream out;long payload;int depth;
+  final InputStream in;final OutputStream out;long payload;int depth,chunk=ResumeEngine.CHUNK;
+  public int checkpointBytes(){return chunk;}
   Link(InputStream i,OutputStream o,int d){in=i;out=o;depth=d;}
   public int window(){return depth;}
   public void send(byte[] b)throws IOException{if(b.length==TransferEngine.FRAME)payload+=b.length;out.write(b);out.flush();}
@@ -45,7 +46,7 @@ class ResumeEngineTest{
  }
  static long run(File root,Observer sender,boolean reverse,boolean expectFailure)throws Exception{
   PipedInputStream ai=new PipedInputStream(524288),bi=new PipedInputStream(524288);PipedOutputStream ao=new PipedOutputStream(bi),bo=new PipedOutputStream(ai);
-  Link a=new Link(ai,ao,reverse?4:32),b=new Link(bi,bo,reverse?32:4);
+  Link a=new Link(ai,ao,reverse?4:32),b=new Link(bi,bo,reverse?32:4);if(sender.phase==2){a.chunk=ResumeEngine.FAST_CHUNK;b.chunk=ResumeEngine.FAST_CHUNK;}
   ExecutorService ex=Executors.newFixedThreadPool(2);
   Future<?> sf=ex.submit(()->{try{TransferEngine.negotiate(a,!reverse,TransferEngine.SEND);ResumeEngine.send(a,SOURCE,ID,sender);}catch(IOException e){throw new UncheckedIOException(e);}finally{try{ao.close();}catch(IOException ignored){}}});
   Future<?> rf=ex.submit(()->{try{TransferEngine.negotiate(b,reverse,TransferEngine.RECEIVE);ResumeEngine.receive(b,DEST,root,new Observer(0));}catch(IOException e){throw new UncheckedIOException(e);}finally{try{bo.close();}catch(IOException ignored){}}});
@@ -74,6 +75,6 @@ class ResumeEngineTest{
   // Fresh root verifies removal of a not-yet-transferred file.
   File empty=Files.createTempDirectory("sharec-remove").toFile();published.clear();commits.clear();Observer five=new Observer(5);five.remove=true;run(empty,five,true,false);
   check(!published.containsKey("f2.bin")&&!new File(new File(empty,ID.toString()),"2.part").exists(),"remove cleanup");
-  System.out.println("PASS: interrupted session, checkpoint resume, tail truncation, completed skip, pause, resume, remove, reversed roles, exact bytes");
+  System.out.println("PASS: interrupted session, checkpoint resume across 4/16 MiB modes, tail truncation, completed skip, pause, resume, remove, reversed roles, exact bytes");
  }
 }
