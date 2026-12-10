@@ -30,7 +30,7 @@ final class LocalDiscovery implements AutoCloseable {
  void advertise(String name,int port){
   if(closed||nsd==null)return;acquire();
   NsdServiceInfo info=new NsdServiceInfo();info.setServiceName("ShareC-"+UUID.randomUUID().toString().substring(0,8));info.setServiceType(TYPE);info.setPort(port);
-  info.setAttribute("name",clean(name));info.setAttribute("v","1");
+  info.setAttribute("name",clean(name));info.setAttribute("v","2");
   registration=new NsdManager.RegistrationListener(){
    public void onServiceRegistered(NsdServiceInfo i){main.post(()->{if(!closed)listener.status("Terlihat oleh perangkat ShareC di jaringan lokal");else try{nsd.unregisterService(this);}catch(Exception ignored){}});}
    public void onRegistrationFailed(NsdServiceInfo i,int code){main.post(()->{if(!closed)listener.status("Iklan layanan gagal ("+code+"). Gunakan koneksi cadangan.");});}
@@ -58,7 +58,7 @@ final class LocalDiscovery implements AutoCloseable {
    public void onServiceResolved(NsdServiceInfo i){main.post(()->{
     resolving=false;if(!closed&&present.contains(next.getServiceName())){
      InetAddress addr=null;for(InetAddress candidate:Build.VERSION.SDK_INT>=34?i.getHostAddresses():Collections.singletonList(i.getHost()))if(candidate instanceof Inet4Address&&candidate.isSiteLocalAddress()){addr=candidate;break;}int port=i.getPort();byte[] version=i.getAttributes().get("v"),name=i.getAttributes().get("name");
-     if(addr instanceof Inet4Address&&addr.isSiteLocalAddress()&&port>0&&port<=65535&&version!=null&&"1".equals(new String(version,java.nio.charset.StandardCharsets.UTF_8)))
+     if(addr instanceof Inet4Address&&addr.isSiteLocalAddress()&&port>0&&port<=65535&&version!=null&&"2".equals(new String(version,java.nio.charset.StandardCharsets.UTF_8)))
        listener.peer(next.getServiceName(),clean(name==null?i.getServiceName():new String(name,java.nio.charset.StandardCharsets.UTF_8)),addr,port,Build.VERSION.SDK_INT>=34?i.getNetwork():null);
     }resolveNext();
    });}
