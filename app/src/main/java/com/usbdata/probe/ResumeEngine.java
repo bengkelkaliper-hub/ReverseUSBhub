@@ -6,7 +6,8 @@ import java.security.*;
 import java.util.*;
 
 final class ResumeEngine {
- static final int CHUNK=TransferEngine.FRAME*256;
+ static final int CHUNK=TransferEngine.FRAME*256, FAST_CHUNK=CHUNK*4;
+ static int checkpoint(TransferEngine.Wire w)throws IOException{int n=w.checkpointBytes();if(n!=CHUNK&&n!=FAST_CHUNK)throw new IOException("Invalid checkpoint mode");return n;}
  static final int BATCH=30, MANIFEST=31, OFFER=32, OFFSET=33, ACTION=34, CHECKPOINT=35, ACK=36, FINAL=37, FINISHED=38, END=39;
  static final long GO=0, PAUSE=1, REMOVE=2;
  interface Monitor extends TransferEngine.Monitor {
@@ -64,6 +65,7 @@ final class ResumeEngine {
  }
  static String status(long a){return a==REMOVE?"Dibatalkan":"Dijeda";}
  static void send(TransferEngine.Wire w,TransferEngine.Storage storage,UUID id,Monitor m)throws IOException{
+  final int chunk=checkpoint(w);m.log("Checkpoint TX bytes="+chunk);
   int count=storage.count();if(count<1||count>TransferEngine.MAX_FILES)throw new IOException("Invalid count");
   w.send(msg(BATCH,-1,count,uuid(id)));TransferEngine.Meta[] meta=new TransferEngine.Meta[count];
   for(int i=0;i<count;i++){m.check();try(TransferEngine.Source s=storage.open(i)){meta[i]=new TransferEngine.Meta(s.name(),s.length());w.send(TransferEngine.metadata(i,s.name(),s.length()));m.row(i,s.name(),-1,s.length(),0,"Antrean");}}
@@ -81,7 +83,7 @@ final class ResumeEngine {
     while(done<x.size){
      m.check();action=m.action(i);w.send(msg(ACTION,i,action,null));
      if(action!=GO){if(val(w,ACK,i)!=action)throw new IOException("Action mismatch");m.row(i,x.name,action==REMOVE?0:done,x.size,0,status(action));break;}
-     long n=Math.min(CHUNK,x.size-done);
+     long n=Math.min(chunk,x.size-done);
      long tick=System.nanoTime();byte[] d=TransferEngine.payload(w,new DigestInputStream(new Limit(input,n),full),null,n,true,silent(m),x.name);payloadNs+=System.nanoTime()-tick;tick=System.nanoTime();
      w.send(msg(CHECKPOINT,i,done+n,d));TransferEngine.equal(d,TransferEngine.digestFrom(w,ACK,i,done+n));done+=n;ackNs+=System.nanoTime()-tick;chunks++;
      if(chunks%16==0)m.log(String.format(Locale.US,"PROFILE TX chunks=%d payload+read+hash=%.2fs checkpoint-ACK wait=%.2fs",chunks,payloadNs/1e9,ackNs/1e9));
@@ -97,6 +99,7 @@ final class ResumeEngine {
   w.send(msg(END,-1,count,null));if(val(w,END,-1)!=count)throw new IOException("Batch close mismatch");m.log("QUEUE END: session closed; inspect per-file status");
  }
  static void receive(TransferEngine.Wire w,TransferEngine.Storage storage,File root,Monitor m)throws IOException{
+  final int chunk=checkpoint(w);m.log("Checkpoint RX bytes="+chunk);
   ByteBuffer h=read(w,BATCH,-1);long n=h.getLong();if(n<1||n>TransferEngine.MAX_FILES)throw new IOException("Invalid count");UUID id=uuid(hash(h));int count=(int)n;
   TransferEngine.Meta[] meta=new TransferEngine.Meta[count];
   for(int i=0;i<count;i++){byte[] b=new byte[TransferEngine.META];w.recv(b);meta[i]=TransferEngine.parse(b,i);m.row(i,meta[i].name,-1,meta[i].size,0,"Antrean");}
@@ -118,7 +121,7 @@ final class ResumeEngine {
    while(done<x.size){
     action=val(w,ACTION,i);
     if(action!=GO){if(action!=PAUSE&&action!=REMOVE)throw new IOException("Invalid action");if(action==REMOVE)e.remove();w.send(msg(ACK,i,action,null));m.row(i,x.name,action==REMOVE?0:done,x.size,0,status(action));break;}
-    long bytes=Math.min(CHUNK,x.size-done);
+    long bytes=Math.min(chunk,x.size-done);
     if(e.part.getUsableSpace()<bytes)throw new IOException("Insufficient checkpoint storage");
     byte[] d;long tick=System.nanoTime();
     try(FileOutputStream raw=new FileOutputStream(e.part,true);BufferedOutputStream buf=new BufferedOutputStream(raw,256*1024)){
