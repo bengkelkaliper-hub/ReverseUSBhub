@@ -7,7 +7,7 @@ import java.util.concurrent.*;
 
 class WirelessWireTest {
  static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
- static final byte[][] DATA={new byte[0],new byte[16384],new byte[ResumeEngine.CHUNK+17]};
+ static final byte[][] DATA={new byte[0],new byte[16384],new byte[ResumeEngine.FAST_CHUNK+17]};
  static final Map<String,byte[]> SAVED=new HashMap<>();
  static final ResumeEngine.Monitor MON=new ResumeEngine.Monitor(){
   public void log(String s){}public void check(){}public void progress(String n,long d,long t,long started){}
@@ -55,6 +55,7 @@ class WirelessWireTest {
   }finally{pool.shutdownNow();}
  }
  static void autoRun(boolean reject)throws Exception{
+  SAVED.clear();
   ExecutorService pool=Executors.newSingleThreadExecutor();
   java.util.concurrent.atomic.AtomicReference<String> serverCode=new java.util.concurrent.atomic.AtomicReference<>();
   java.util.concurrent.atomic.AtomicReference<String> clientCode=new java.util.concurrent.atomic.AtomicReference<>();
@@ -63,15 +64,16 @@ class WirelessWireTest {
    Future<Boolean> receiver=pool.submit(()->{
     try(Socket peer=listener.accept()){
      WirelessWire w=WirelessWire.auto(peer,false,"Receiver",(name,code)->{check(name.equals("Sender"),"sender identity label");serverCode.set(code);return !reject;});
-     TransferEngine.negotiate(w,false,TransferEngine.RECEIVE);ResumeEngine.receive(w,DST,root,MON);return true;
+     check(w.checkpointBytes()==ResumeEngine.FAST_CHUNK,"fast receiver checkpoint");TransferEngine.negotiate(w,false,TransferEngine.RECEIVE);ResumeEngine.receive(w,DST,root,MON);return true;
     }catch(IOException e){if(!reject)throw e;return false;}
    });
    boolean success=false;
    try(Socket client=new Socket(InetAddress.getLoopbackAddress(),listener.getLocalPort())){
     WirelessWire w=WirelessWire.auto(client,true,"Sender",(name,code)->{check(name.equals("Receiver"),"receiver identity label");clientCode.set(code);return true;});
-    TransferEngine.negotiate(w,true,TransferEngine.SEND);ResumeEngine.send(w,SRC,UUID.randomUUID(),MON);success=true;
+    check(w.checkpointBytes()==ResumeEngine.FAST_CHUNK,"fast sender checkpoint");TransferEngine.negotiate(w,true,TransferEngine.SEND);ResumeEngine.send(w,SRC,UUID.randomUUID(),MON);success=true;
    }catch(IOException e){if(!reject)throw e;}
    check(success!=reject&&receiver.get(60,TimeUnit.SECONDS)!=reject,"automatic approval result");
+   if(reject)check(SAVED.isEmpty(),"rejected transfer must not publish");
    check(serverCode.get()!=null&&serverCode.get().matches("[0-9]{8}")&&serverCode.get().equals(clientCode.get()),"matching SAS");
    if(!reject)for(int j=0;j<DATA.length;j++)check(Arrays.equals(DATA[j],SAVED.get("wifi-"+j+".bin")),"auto file content");
   }finally{pool.shutdownNow();}
@@ -80,7 +82,9 @@ class WirelessWireTest {
   Random r=new Random(123);for(byte[] b:DATA)r.nextBytes(b);
   check(WirelessWire.localAddress("192.168.43.1").isSiteLocalAddress(),"private address");
   for(String ip:new String[]{"8.8.8.8","localhost","127.0.0.1","192.168.1.999"})try{WirelessWire.localAddress(ip);throw new AssertionError("Accepted "+ip);}catch(IOException expected){}
+  HotspotCode code=new HotspotCode("ShareC-测试","test:pass;123",true);HotspotCode decoded=HotspotCode.parse(code.encode());check(decoded.ssid.equals(code.ssid)&&decoded.password.equals(code.password)&&decoded.wpa3,"QR roundtrip");
+  for(String bad:new String[]{"https://example.com","SHAREC-HOTSPOT-1:4:eA:eA","SHAREC-HOTSPOT-1:2:eA:eA"})try{HotspotCode.parse(bad);throw new AssertionError("Invalid QR accepted");}catch(IOException expected){}
   run(false);run(true);autoRun(false);autoRun(true);
-  System.out.println("PASS: authenticated encrypted TCP, multi-file and chunk boundaries, private IP validation, wrong pairing token rejected, ECDH/SAS match, receiver rejection prevents transfer");
+  System.out.println("PASS: authenticated encrypted TCP, multi-file and chunk boundaries, private IP validation, wrong pairing token rejected, ECDH/SAS match, receiver rejection prevents transfer, QR validation, 16 MiB checkpoints");
  }
 }
