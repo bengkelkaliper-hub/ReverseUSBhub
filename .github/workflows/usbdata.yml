@@ -1,7 +1,7 @@
 name: ShareC APK
 on:
   push:
-    branches: [sharec-v0.5.0]
+    branches: [sharec-v0.7.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,18 +23,18 @@ jobs:
       - name: Protocol regression tests
         run: |
           mkdir -p /tmp/usbdata-test
-          javac -d /tmp/usbdata-test app/src/main/java/com/usbdata/probe/TransferEngine.java app/src/main/java/com/usbdata/probe/ResumeEngine.java tests/TransferEngineTest.java tests/ResumeEngineTest.java app/src/main/java/com/usbdata/probe/WirelessWire.java tests/WirelessWireTest.java
+          javac -d /tmp/usbdata-test app/src/main/java/com/usbdata/probe/TransferEngine.java app/src/main/java/com/usbdata/probe/ResumeEngine.java tests/TransferEngineTest.java tests/ResumeEngineTest.java app/src/main/java/com/usbdata/probe/WirelessWire.java tests/WirelessWireTest.java app/src/main/java/com/usbdata/probe/HotspotCode.java
           java -cp /tmp/usbdata-test com.usbdata.probe.TransferEngineTest
           java -cp /tmp/usbdata-test com.usbdata.probe.ResumeEngineTest
           java -cp /tmp/usbdata-test com.usbdata.probe.WirelessWireTest
       - run: gradle --no-daemon :app:assembleDebug
       - run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/ShareC-v0.5.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/ShareC-v0.7.0-debug.apk
           cd dist
-          sha256sum ShareC-v0.5.0-debug.apk > SHA256SUMS.txt
+          sha256sum ShareC-v0.7.0-debug.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ShareC-v0.5.0
+          name: ShareC-v0.7.0
           path: dist/
           if-no-files-found: error
