@@ -22,8 +22,12 @@ final class WirelessWire implements TransferEngine.Wire {
  private final DataOutputStream out;
  private final SecretKeySpec txKey,rxKey;
  private long txSeq,rxSeq;
- private WirelessWire(DataInputStream i,DataOutputStream o,byte[] tx,byte[] rx){
+ private boolean fastCheckpoint;
+ private final Cipher txCipher,rxCipher;
+ private final byte[] txRecord=new byte[TransferEngine.FRAME+16],rxRecord=new byte[TransferEngine.FRAME+16];
+ private WirelessWire(DataInputStream i,DataOutputStream o,byte[] tx,byte[] rx)throws IOException{
   in=i;out=o;txKey=new SecretKeySpec(Arrays.copyOf(tx,16),"AES");rxKey=new SecretKeySpec(Arrays.copyOf(rx,16),"AES");
+  try{txCipher=Cipher.getInstance("AES/GCM/NoPadding");rxCipher=Cipher.getInstance("AES/GCM/NoPadding");}catch(GeneralSecurityException e){throw new IOException("AES-GCM unavailable",e);}
  }
  static byte[] random(int n){byte[] b=new byte[n];RNG.nextBytes(b);return b;}
  static String token(){return Base64.getUrlEncoder().withoutPadding().encodeToString(random(16));}
@@ -38,7 +42,7 @@ final class WirelessWire implements TransferEngine.Wire {
  static byte[] read(DataInputStream in,int n)throws IOException{byte[] b=new byte[n];in.readFully(b);return b;}
  static WirelessWire connect(Socket socket,String token,boolean client)throws IOException{
   byte[] secret=decodeToken(token);
-  socket.setTcpNoDelay(true);socket.setSendBufferSize(512*1024);socket.setReceiveBufferSize(512*1024);socket.setSoTimeout(15000);
+  socket.setTcpNoDelay(true);socket.setSendBufferSize(1024*1024);socket.setReceiveBufferSize(1024*1024);socket.setSoTimeout(15000);
   DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),256*1024));
   DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),256*1024));
   byte[] c,s;
@@ -72,9 +76,9 @@ final class WirelessWire implements TransferEngine.Wire {
  }
  static void sendHello(DataOutputStream out,byte[] b)throws IOException{out.writeShort(b.length);out.write(b);out.flush();}
  static WirelessWire auto(Socket socket,boolean client,String localName,Approval approval)throws IOException{
-  final byte[] marker="ShareC-Auto-1".getBytes(StandardCharsets.US_ASCII);
+  final byte[] marker="ShareC-Auto-2".getBytes(StandardCharsets.US_ASCII);
   try{
-   socket.setTcpNoDelay(true);socket.setSendBufferSize(512*1024);socket.setReceiveBufferSize(512*1024);socket.setSoTimeout(15000);
+   socket.setTcpNoDelay(true);socket.setSendBufferSize(1024*1024);socket.setReceiveBufferSize(1024*1024);socket.setSoTimeout(15000);
    DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),256*1024));
    DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),256*1024));
    KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
@@ -101,7 +105,7 @@ final class WirelessWire implements TransferEngine.Wire {
    boolean approved=approval.confirm(name,fingerprint);
    wire.send(new byte[]{(byte)(approved?1:0)});if(!approved)throw new IOException("Transfer declined locally");
    byte[] accepted=new byte[1];wire.recv(accepted);if(accepted[0]!=1)throw new IOException("Transfer declined by peer");
-   socket.setSoTimeout(600000);return wire;
+   wire.fastCheckpoint=true;socket.setSoTimeout(600000);return wire;
   }catch(GeneralSecurityException e){throw new IOException("Automatic pairing failed",e);}
  }
  static Inet4Address localAddress(String ip)throws IOException{
@@ -114,20 +118,26 @@ final class WirelessWire implements TransferEngine.Wire {
   if(!(a instanceof Inet4Address)||!a.isSiteLocalAddress())throw new IOException("Hanya IPv4 privat LAN/hotspot yang didukung");
   return (Inet4Address)a;
  }
- private static byte[] crypt(int mode,SecretKeySpec key,long seq,int length,byte[] data)throws IOException{
-  if(seq<0)throw new IOException("Record counter exhausted");
+ private static int crypt(Cipher cipher,int mode,SecretKeySpec key,long seq,int length,byte[] input,int inputLength,byte[] output)throws IOException{
+  if(seq<0||length<0||length>TransferEngine.FRAME)throw new IOException("Invalid record");
   try{
-   Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
-   c.init(mode,key,new GCMParameterSpec(128,ByteBuffer.allocate(12).putInt(0).putLong(seq).array()));
-   c.updateAAD(ByteBuffer.allocate(12).putLong(seq).putInt(length).array());return c.doFinal(data);
+   cipher.init(mode,key,new GCMParameterSpec(128,ByteBuffer.allocate(12).putInt(0).putLong(seq).array()));
+   cipher.updateAAD(ByteBuffer.allocate(12).putLong(seq).putInt(length).array());
+   return cipher.doFinal(input,0,inputLength,output,0);
   }catch(GeneralSecurityException e){throw new IOException("Wireless authentication failed",e);}
  }
- private void writeRecord(byte[] b)throws IOException{out.write(crypt(Cipher.ENCRYPT_MODE,txKey,txSeq++,b.length,b));}
+ private void writeRecord(byte[] b)throws IOException{
+  int n=crypt(txCipher,Cipher.ENCRYPT_MODE,txKey,txSeq++,b.length,b,b.length,txRecord);
+  if(n!=b.length+16)throw new IOException("Record size mismatch");out.write(txRecord,0,n);
+ }
  public void send(byte[] b)throws IOException{writeRecord(b);out.flush();}
  public void recv(byte[] b)throws IOException{
-  byte[] plain=crypt(Cipher.DECRYPT_MODE,rxKey,rxSeq++,b.length,read(in,b.length+16));
-  if(plain.length!=b.length)throw new IOException("Record size mismatch");System.arraycopy(plain,0,b,0,b.length);
+  if(b.length>TransferEngine.FRAME)throw new IOException("Invalid record length");
+  in.readFully(rxRecord,0,b.length+16);
+  int n=crypt(rxCipher,Cipher.DECRYPT_MODE,rxKey,rxSeq++,b.length,rxRecord,b.length+16,b);
+  if(n!=b.length)throw new IOException("Record size mismatch");
  }
+ public int checkpointBytes(){return fastCheckpoint?ResumeEngine.FAST_CHUNK:ResumeEngine.CHUNK;}
  public int window(){return 32;}
  public void batch(byte[][] data,int count,boolean tx)throws IOException{
   if(tx){for(int i=0;i<count;i++)writeRecord(data[i]);out.flush();}
